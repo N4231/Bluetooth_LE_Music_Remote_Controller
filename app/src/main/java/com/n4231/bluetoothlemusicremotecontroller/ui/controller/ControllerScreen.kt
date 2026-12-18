@@ -1,0 +1,385 @@
+package com.n4231.bluetoothlemusicremotecontroller.ui.controller
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.n4231.bluetoothlemusicremotecontroller.ble.ConnectionStatus
+import com.n4231.bluetoothlemusicremotecontroller.ui.MainUiState
+import com.n4231.bluetoothlemusicremotecontroller.ui.controller.components.ArtworkDisplayCard
+import com.n4231.bluetoothlemusicremotecontroller.ui.controller.components.AudioOutputCard
+import com.n4231.bluetoothlemusicremotecontroller.ui.controller.components.PlaybackSeekBar
+import com.n4231.bluetoothlemusicremotecontroller.ui.controller.components.TrackMetadataHeader
+import com.n4231.bluetoothlemusicremotecontroller.ui.controller.components.TransportAndVolumeControls
+
+/**
+ * 3-tier one-handed Controller screen:
+ * - Tappable connection target pill to switch among paired Bluetooth devices
+ * - Tier 1: Square album artwork, marquee track title/artist/album, interpolated seek slider
+ * - Tier 2: Transport row ([Mute] [Prev] [64dp Play-Pause] [Next] [Queue]) & Volume row
+ * - Tier 3: Playback phone Audio Output & Battery ElevatedCard
+ */
+@Composable
+fun ControllerScreen(
+    uiState: MainUiState,
+    onOpenConnectionGuide: () -> Unit,
+    onOpenPairedDevicesPicker: () -> Unit,
+    onReconnectLastClick: () -> Unit,
+    onDisconnectClick: () -> Unit,
+    onRefreshClick: () -> Unit,
+    onMuteToggleClick: () -> Unit,
+    onPrevClick: () -> Unit,
+    onPlayPauseClick: () -> Unit,
+    onNextClick: () -> Unit,
+    onOpenQueueClick: () -> Unit,
+    onSeekChange: (Long) -> Unit,
+    onSeekFinished: () -> Unit,
+    onVolumeDownClick: () -> Unit,
+    onVolumeUpClick: () -> Unit,
+    onVolumeSliderChange: (Int) -> Unit,
+    onVolumeSliderFinished: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val ble = uiState.controllerState
+    val isConnected = ble.connectionStatus == ConnectionStatus.CONNECTED
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        // Connection / Reconnecting Banner when not actively connected
+        AnimatedVisibility(visible = !isConnected) {
+            ConnectionQuickBanner(
+                status = ble.connectionStatus,
+                reconnectAttempt = ble.reconnectAttempt,
+                nextRetrySec = ble.nextRetryDelaySec,
+                lastDeviceName = uiState.settings.lastConnectedName,
+                hasLastMac = uiState.settings.lastConnectedMac.isNotBlank(),
+                hasBondedDevices = ble.bondedDevices.isNotEmpty(),
+                errorMessage = ble.errorMessage,
+                onOpenGuide = onOpenConnectionGuide,
+                onOpenPairedPicker = onOpenPairedDevicesPicker,
+                onReconnectLast = onReconnectLastClick,
+                onCancelReconnect = onDisconnectClick,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+        }
+
+        // Connected peer bar — Tapping "接続先: ..." opens the Paired Devices Switcher!
+        AnimatedVisibility(visible = isConnected) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Surface(
+                    onClick = onOpenPairedDevicesPicker,
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.BluetoothConnected,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "接続先: ${ble.connectedDeviceName.ifBlank { ble.connectedDeviceAddress }}",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(modifier = Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = "ペアリング済み端末から変更",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onRefreshClick,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "状態を再同期",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onDisconnectClick,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LinkOff,
+                            contentDescription = "切断",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Tier 1 (Top): Artwork, Marquee Metadata & Interpolated Seek Slider
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            ArtworkDisplayCard(
+                artworkBitmap = ble.artworkBitmap,
+                isLoading = ble.isArtworkLoading,
+                progress = ble.artworkProgress,
+                modifier = Modifier
+                    .widthIn(max = 240.dp)
+                    .fillMaxWidth(0.72f)
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            TrackMetadataHeader(
+                title = ble.metadata.title,
+                artist = ble.metadata.artist,
+                album = ble.metadata.album
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            PlaybackSeekBar(
+                positionMs = uiState.interpolatedPositionMs,
+                durationMs = ble.metadata.durationMs,
+                enabled = isConnected,
+                onSeekChange = onSeekChange,
+                onSeekFinished = onSeekFinished
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Tier 2 (Middle): Transport ([Mute] [Prev] [Play/Pause] [Next] [Queue]) & Volume Controls
+        TransportAndVolumeControls(
+            isPlaying = ble.playbackState.isPlaying,
+            isMuted = uiState.isMuted,
+            volume = uiState.displayVolume,
+            maxVolume = ble.playbackState.maxVolume,
+            enabled = isConnected,
+            onMuteToggleClick = onMuteToggleClick,
+            onPrevClick = onPrevClick,
+            onPlayPauseClick = onPlayPauseClick,
+            onNextClick = onNextClick,
+            onQueueClick = onOpenQueueClick,
+            onVolumeDownClick = onVolumeDownClick,
+            onVolumeUpClick = onVolumeUpClick,
+            onVolumeSliderChange = onVolumeSliderChange,
+            onVolumeSliderFinished = onVolumeSliderFinished
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Tier 3 (Bottom): Remote Playback Device Audio Output Card
+        AudioOutputCard(
+            audioOutput = ble.audioOutput,
+            isConnected = isConnected
+        )
+    }
+}
+
+@Composable
+private fun ConnectionQuickBanner(
+    status: ConnectionStatus,
+    reconnectAttempt: Int,
+    nextRetrySec: Int,
+    lastDeviceName: String,
+    hasLastMac: Boolean,
+    hasBondedDevices: Boolean,
+    errorMessage: String?,
+    onOpenGuide: () -> Unit,
+    onOpenPairedPicker: () -> Unit,
+    onReconnectLast: () -> Unit,
+    onCancelReconnect: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    OutlinedCard(
+        modifier = modifier.fillMaxWidth(),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp)
+        ) {
+            when (status) {
+                ConnectionStatus.RECONNECTING -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "切断・自動再接続中 (試行 #$reconnectAttempt)",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                text = "指数バックオフ待機: ${nextRetrySec}秒間隔で受信端末を検索しています",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = onOpenPairedPicker) {
+                            Text("接続先変更")
+                        }
+                        TextButton(onClick = onCancelReconnect) {
+                            Text("停止")
+                        }
+                    }
+                }
+
+                ConnectionStatus.CONNECTING,
+                ConnectionStatus.PAIRING -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = if (status == ConnectionStatus.PAIRING) {
+                                "ペアリング承認を待機しています..."
+                            } else {
+                                "GATT サービスへ接続しています..."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onOpenPairedPicker) {
+                            Text("変更")
+                        }
+                    }
+                }
+
+                else -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "受信端末（再生スマホ）に未接続です",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (hasBondedDevices) {
+                            TextButton(onClick = onOpenPairedPicker) {
+                                Icon(
+                                    imageVector = Icons.Default.SwapHoriz,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("接続先選択")
+                            }
+                        }
+                    }
+                    if (!errorMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onOpenGuide,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.BluetoothSearching,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("端末を探す")
+                        }
+                        if (hasLastMac) {
+                            FilledTonalButton(
+                                onClick = onReconnectLast,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = if (lastDeviceName.isNotBlank()) {
+                                        "再接続: $lastDeviceName"
+                                    } else {
+                                        "前回端末へ接続"
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
