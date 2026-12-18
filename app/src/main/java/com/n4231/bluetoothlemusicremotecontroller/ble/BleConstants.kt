@@ -27,6 +27,12 @@ object BleConstants {
     const val DEFAULT_MTU = 23
     const val BASELINE_MTU_FOR_240 = 251
 
+    // Compact 5-byte manufacturer data flag in primary BLE AdvertiseData (total 26 bytes <= 31-byte limit)
+    const val MANUFACTURER_ID = 0x4231
+    const val PAIRING_MODE_OFF_BYTE: Byte = 0x00
+    const val PAIRING_MODE_ON_BYTE: Byte = 0x01
+    const val PAIRING_MODE_DURATION_SEC = 60
+
     val json: Json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true

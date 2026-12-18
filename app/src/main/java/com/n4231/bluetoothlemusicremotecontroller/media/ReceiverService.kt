@@ -33,8 +33,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Resident Foreground Service for the Receiver role.
- * Keeps BLE GATT Server & Advertiser alive even when the screen is off inside a bag,
- * preventing aggressive OEM (Samsung One UI / Doze) background termination.
+ * Keeps BLE GATT Server alive when the screen is off inside a bag.
  */
 class ReceiverService : Service() {
 
@@ -77,6 +76,12 @@ class ReceiverService : Service() {
 
         fun stop(context: Context) {
             val appCtx = context.applicationContext
+            _isRunning.value = false
+            try {
+                val nm = appCtx.getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
+                nm?.cancel(NOTIFICATION_ID)
+            } catch (_: Exception) {
+            }
             try {
                 appCtx.stopService(Intent(appCtx, ReceiverService::class.java))
             } catch (_: Exception) {
@@ -96,11 +101,11 @@ class ReceiverService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            shutdownService()
+            shutdownServiceFromUserAction()
             return START_NOT_STICKY
         }
 
-        if (!promoteToForeground("PocketTune サービス待機中", "BLE リモコンからの接続を待受しています")) {
+        if (!promoteToForeground("PocketTune 受信待機中", "リモコンからの接続を待受しています")) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -133,7 +138,6 @@ class ReceiverService : Service() {
         if (observersStarted) return
         observersStarted = true
 
-        // Bridge MediaMonitorListener -> BleServerManager
         serviceScope.launch {
             var prevMeta: MediaMetadataDto? = null
             var prevArtRef: Any? = null
@@ -157,35 +161,38 @@ class ReceiverService : Service() {
             }
         }
 
-        // Bridge AudioOutputMonitor -> BleServerManager
         serviceScope.launch {
             audioMonitor.audioOutput.collect { outputInfo ->
                 server.updateAudioOutput(outputInfo)
             }
         }
 
-        // Update persistent Foreground notification text when connection / track changes
         serviceScope.launch {
             combine(
                 server.state,
                 MediaMonitorListener.mediaSnapshot
             ) { bleState, mediaSnap ->
-                val title = if (bleState.connectedControllers.isNotEmpty()) {
-                    val names = bleState.connectedControllers.joinToString(", ") { it.name }
-                    "PocketTune リモコン接続中 ($names)"
-                } else {
-                    "PocketTune サービス待機中"
+                val title = when {
+                    bleState.connectedControllers.isNotEmpty() -> {
+                        val names = bleState.connectedControllers.joinToString(", ") { it.name }
+                        "PocketTune リモコン接続中 ($names)"
+                    }
+                    bleState.isPairingMode ->
+                        "PocketTune ペアリング受付中 (残り ${bleState.pairingRemainingSeconds}秒)"
+                    else -> "PocketTune 受信待機中"
                 }
                 val trackLine = if (mediaSnap.metadata.title.isNotBlank()) {
                     "♪ ${mediaSnap.metadata.title} - ${mediaSnap.metadata.artist.ifBlank { "不明なアーティスト" }}"
                 } else if (bleState.isAdvertising) {
-                    "BLE アドバタイズ中・カバン内待機OK"
+                    "接続待機中・カバン内動作OK"
                 } else {
-                    bleState.errorMessage ?: "BLE 待機準備中"
+                    bleState.errorMessage ?: "接続準備中"
                 }
                 title to trackLine
             }.collect { (title, subtitle) ->
-                updateNotification(title, subtitle)
+                if (_isRunning.value) {
+                    updateNotification(title, subtitle)
+                }
             }
         }
     }
@@ -215,7 +222,7 @@ class ReceiverService : Service() {
     private fun updateNotification(title: String, content: String) {
         if (!_isRunning.value) return
         if (!BlePermissionHelper.hasPostNotificationsPermission(this)) return
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
         try {
             nm.notify(NOTIFICATION_ID, buildNotification(title, content))
         } catch (_: Exception) {
@@ -224,13 +231,13 @@ class ReceiverService : Service() {
 
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "PocketTune 受信待受サービス",
+                "PocketTune 受信待機",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "BLE 音楽リモコンからの接続と再生情報同期をバックグラウンドで維持します"
+                description = "リモコンからの接続と再生情報同期をバックグラウンドで維持します"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(channel)
@@ -270,15 +277,21 @@ class ReceiverService : Service() {
             .build()
     }
 
-    private fun shutdownService() {
+    private fun shutdownServiceFromUserAction() {
         _isRunning.value = false
+        serviceScope.cancel()
         val container = (application as PocketTuneApp).container
+        // Persist receiverServiceEnabled=false so the UI switch turns OFF and won't auto-restart!
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            container.settingsRepository.setReceiverServiceEnabled(false)
+        }
         MediaMonitorListener.onRefreshAllRequested = null
         MediaMonitorListener.onQueueRefreshRequested = null
         container.bleServerManager.onCommandReceived = null
         container.bleServerManager.stopServer()
         container.audioOutputMonitor.stop()
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIFICATION_ID)
         stopSelf()
     }
 
@@ -291,6 +304,8 @@ class ReceiverService : Service() {
         container.bleServerManager.onCommandReceived = null
         container.bleServerManager.stopServer()
         container.audioOutputMonitor.stop()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        (getSystemService(NOTIFICATION_SERVICE) as? NotificationManager)?.cancel(NOTIFICATION_ID)
         super.onDestroy()
     }
 }

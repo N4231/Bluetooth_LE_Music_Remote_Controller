@@ -1,0 +1,2 @@
+int drawable ic_wear_remote 0x0
+int string wear_app_name 0x0

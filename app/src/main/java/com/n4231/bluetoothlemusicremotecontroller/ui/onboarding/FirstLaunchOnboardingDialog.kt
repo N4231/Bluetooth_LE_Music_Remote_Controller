@@ -51,8 +51,8 @@ import com.n4231.bluetoothlemusicremotecontroller.ui.SystemHealthState
 /**
  * First-launch two-stage popup:
  * 1. [FirstLaunchStage.PERMISSION_INTRO]: Explains required permissions and triggers one-tap batch grant.
- * 2. [FirstLaunchStage.CAPABILITY_RESULT]: Displays Step 6 hardware capability diagnosis
- *    (Controller availability vs Receiver BLE Peripheral availability) and lets user pick their role.
+ * 2. [FirstLaunchStage.CAPABILITY_RESULT]: Displays Step 6 compatibility diagnosis
+ *    (Controller availability vs Receiver availability) and lets user pick their role.
  */
 @Composable
 fun FirstLaunchOnboardingDialog(
@@ -91,7 +91,7 @@ private fun PermissionIntroPopup(
     var includeNotificationAccess by rememberSaveable { mutableStateOf(false) }
 
     AlertDialog(
-        onDismissRequest = { /* Keep visible on first launch until user chooses */ },
+        onDismissRequest = { },
         properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
         title = {
             Text(
@@ -107,29 +107,29 @@ private fun PermissionIntroPopup(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "PocketTune Remote がオフライン BLE 通信とカバン内バックグラウンド動作を行うため、以下の権限を使用します。「まとめて許可する」を押すと順番に許可ダイアログが開きます。",
+                    text = "PocketTune Remote がオフライン Bluetooth 通信とバックグラウンド動作を行うため、以下の権限を使用します。「まとめて許可する」を押すと順番に許可画面が開きます。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 PermissionExplanationItem(
                     icon = Icons.Default.Security,
-                    title = "BLE 通信・常駐通知の権限",
-                    description = "付近のリモコン／再生端末の検出・接続とバックグラウンド待機通知に使用します。",
+                    title = "Bluetooth 通信・通知の権限",
+                    description = "付近の端末の検出・接続と、リモコン操作用の通知表示に使用します。",
                     isGranted = health.hasRuntimePermissions
                 )
 
                 PermissionExplanationItem(
                     icon = Icons.Default.Bluetooth,
                     title = "Bluetooth の有効化",
-                    description = "Wi-Fi やモバイル回線を使わずに直接 BLE 通信を行うためにオンにします。",
+                    description = "インターネットを使わずに端末間で直接通信を行うためにオンにします。",
                     isGranted = health.isBluetoothEnabled
                 )
 
                 PermissionExplanationItem(
                     icon = Icons.Default.BatteryChargingFull,
-                    title = "省電力（Doze）最適化の除外",
-                    description = "画面消灯後やカバン収納時に OS から通信を強制切断されるのを防ぎます。",
+                    title = "省電力最適化の除外",
+                    description = "画面消灯後やカバン収納時にバックグラウンド通信が切断されるのを防ぎます。",
                     isGranted = health.isIgnoringBatteryOptimizations
                 )
 
@@ -160,7 +160,7 @@ private fun PermissionIntroPopup(
                             )
                         }
                         Text(
-                            text = "※この端末で Spotify / Apple Music 等を再生してカバンに入れる場合にチェックしてください（リモコン側のみなら不要です）。",
+                            text = "※この端末で音楽アプリを再生してカバンに入れる場合にチェックしてください（リモコン側のみなら不要です）。",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 12.dp)
@@ -269,38 +269,36 @@ private fun CapabilityResultPopup(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Bluetooth ハードウェアの診断結果（セットアップガイド Step 6）です。",
+                    text = "端末の Bluetooth ハードウェア診断結果（Step 6）です。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // 1. Controller Mode Capability (BLE Central)
                 CapabilityCard(
-                    title = "リモコン側（Controller / 操作端末）",
+                    title = "リモコン側（操作端末）",
                     badgeText = "利用可能",
                     isSupported = true,
                     isPending = false,
-                    description = "手元で再生・スキップ・音量・ミュート・曲リスト操作やイヤホン電池残量の確認を行えます。"
+                    description = "手元で再生・スキップ・音量・ミュート・シャッフル・リピート操作やイヤホン電池残量の確認を行えます。"
                 )
 
-                // 2. Receiver Mode Capability (BLE Peripheral / Step 6)
                 when (support) {
                     PeripheralSupportStatus.SUPPORTED -> {
                         CapabilityCard(
-                            title = "受信側（Receiver / 音楽再生端末）",
+                            title = "受信側（音楽再生端末）",
                             badgeText = "利用可能",
                             isSupported = true,
                             isPending = false,
-                            description = "BLE Peripheral（アドバタイズ）に対応しています。カバンに入れる音楽再生端末としても利用可能です。"
+                            description = "受信モードに対応しています。カバンに入れる音楽再生端末としても利用可能です。"
                         )
                     }
                     PeripheralSupportStatus.BLUETOOTH_DISABLED -> {
                         CapabilityCard(
-                            title = "受信側（Receiver / 音楽再生端末）",
+                            title = "受信側（音楽再生端末）",
                             badgeText = "Bluetooth オフ（未判定）",
                             isSupported = false,
                             isPending = true,
-                            description = "Bluetooth がオフのため Peripheral 対応状況を判定できません。オンにすると再判定できます。"
+                            description = "Bluetooth がオフのため受信モードへの対応状況を判定できません。オンにすると再判定できます。"
                         )
                         FilledTonalButton(
                             onClick = onRequestEnableBluetooth,
@@ -311,11 +309,11 @@ private fun CapabilityResultPopup(
                     }
                     PeripheralSupportStatus.UNSUPPORTED -> {
                         CapabilityCard(
-                            title = "受信側（Receiver / 音楽再生端末）",
+                            title = "受信側（音楽再生端末）",
                             badgeText = "非対応",
                             isSupported = false,
                             isPending = false,
-                            description = "この端末は BLE Peripheral（アドバタイズ）に非対応のため受信側にはなれません。リモコン側専用端末としてご利用ください。"
+                            description = "この端末は受信モードに非対応のため、リモコン側専用端末としてご利用ください。"
                         )
                     }
                 }

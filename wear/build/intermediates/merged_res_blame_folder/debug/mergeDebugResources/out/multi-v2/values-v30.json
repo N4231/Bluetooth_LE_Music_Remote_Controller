@@ -1,0 +1,19 @@
+{
+    "logs": [
+        {
+            "outputFile": "com.n4231.bluetoothlemusicremotecontroller.wear-mergeDebugResources-45:/values-v30/values-v30.xml",
+            "map": [
+                {
+                    "source": "C:\\Users\\kuros\\.gradle\\caches\\9.6.0\\transforms\\af96093efc1398a4552e68ef203a2478\\transformed\\material3\\res\\values-v30\\values-v30.xml",
+                    "from": {
+                        "startLines": "2",
+                        "startColumns": "4",
+                        "startOffsets": "55",
+                        "endColumns": "72",
+                        "endOffsets": "123"
+                    }
+                }
+            ]
+        }
+    ]
+}

@@ -64,10 +64,8 @@ private data class SetupStepItem(
 )
 
 /**
- * 6-Step Connection & Permission Onboarding BottomSheet Wizard (Spec Section 4.2).
- *
- * Checkmarked initial setup steps (Steps 1..4) are automatically collapsed and grouped into
- * a single compact accordion header at the top so Step 5 (Scan & Pairing) stays immediately visible!
+ * 6-Step Connection & Permission Setup Guide BottomSheet.
+ * Checkmarked Steps 1..4 automatically fold into a single top accordion so Step 5 stays immediately visible.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,15 +88,13 @@ fun ConnectionGuideSheet(
 
     val step2Description = when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
-            "Android 13+: 付近のデバイス（スキャン・接続・アドバタイズ）と常駐通知権限を許可します。"
+            "付近のデバイスへの接続権限と通知の表示権限を許可します。"
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
-            "Android 12: 付近のデバイス（BLUETOOTH_SCAN / CONNECT / ADVERTISE）を許可します。"
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ->
-            "Android 10〜11: BLE スキャンに正確な位置情報（ACCESS_FINE_LOCATION）が必要です。"
+            "付近のデバイスへの検出・接続権限を許可します。"
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ->
-            "Android 6.0〜9: BLE スキャンに位置情報権限が必要です。"
+            "Bluetooth 機器を検索するための位置情報権限を許可します。"
         else ->
-            "Android 5.x: インストール時権限のみで動作します（追加リクエスト不要）。"
+            "追加の権限リクエストは不要です。"
     }
 
     val step3Completed = health.isNotificationListenerEnabled || uiState.role == AppRole.CONTROLLER
@@ -112,7 +108,7 @@ fun ConnectionGuideSheet(
         SetupStepItem(
             stepNumber = 1,
             title = "Bluetooth の有効化",
-            description = "BLE ピアツーピア通信のため Bluetooth をオンにします。",
+            description = "端末間で直接通信を行うため Bluetooth をオンにします。",
             isCompleted = health.isBluetoothEnabled,
             actionText = "Bluetooth を有効化",
             onAction = onRequestEnableBluetooth
@@ -132,7 +128,7 @@ fun ConnectionGuideSheet(
             } else {
                 "通知へのアクセス（受信側として使う場合のみ必須）"
             },
-            description = "Spotify や Apple Music 等の再生曲情報・アートワーク取得とリモコン操作に必要です。",
+            description = "外部音楽アプリの再生曲情報・アートワーク取得とリモコン操作に必要です。",
             isCompleted = step3Completed,
             actionText = "通知アクセス設定",
             onAction = onOpenNotificationAccessSettings,
@@ -140,8 +136,8 @@ fun ConnectionGuideSheet(
         ),
         SetupStepItem(
             stepNumber = 4,
-            title = "省電力（Doze）最適化の除外",
-            description = "画面消灯中やカバン収納時に OS（One UI 等）から通信を切断されるのを防ぎます。",
+            title = "省電力最適化の除外",
+            description = "画面消灯中やカバン収納時にバックグラウンド通信が切断されるのを防ぎます。",
             isCompleted = health.isIgnoringBatteryOptimizations,
             actionText = "最適化から除外",
             onAction = onRequestBatteryOptimizationExemption
@@ -241,12 +237,12 @@ fun ConnectionGuideSheet(
                 }
             }
 
-            // 2. Remaining Incomplete Steps among Steps 1..4 (folds away into top bar once granted!)
+            // 2. Remaining Incomplete Steps among Steps 1..4
             pendingSteps.forEach { step ->
                 WizardStepCard(step = step)
             }
 
-            // 3. Step 5: Scan & Pairing (Immediately positioned in view when Steps 1..4 are done!)
+            // 3. Step 5: Scan & Pairing
             OutlinedCard(
                 colors = CardDefaults.outlinedCardColors(
                     containerColor = MaterialTheme.colorScheme.surface
@@ -318,7 +314,7 @@ fun ConnectionGuideSheet(
                         if (devices.isEmpty()) {
                             Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = "相手側の端末を「受信」モードに切り替えてアドバタイズを開始した状態でスキャンしてください。",
+                                text = "相手側の端末を「受信」モードに切り替え、「ペアリングモード」をONにしてからスキャンしてください。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -337,7 +333,7 @@ fun ConnectionGuideSheet(
                             }
                         }
                     } else {
-                        val advActive = uiState.receiverBleState.isAdvertising
+                        val pairingActive = uiState.receiverBleState.isPairingMode
                         val btName = uiState.receiverBleState.localBluetoothName.ifBlank { Build.MODEL ?: "Android" }
                         Text(
                             text = "この端末の表示名: $btName",
@@ -345,13 +341,13 @@ fun ConnectionGuideSheet(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = if (advActive) {
-                                "現在 BLE アドバタイズ発信中です。もう1台の端末を「リモコン」モードにしてスキャンからこの端末をタップし、ペアリングを承認してください。"
+                            text = if (pairingActive) {
+                                "現在ペアリングモードON（残り ${uiState.receiverBleState.pairingRemainingSeconds}秒）です。もう1台の端末を「リモコン」モードにしてスキャンからこの端末をタップしてください。"
                             } else {
-                                "アドバタイズ停止中です。未完了の権限を許可し、受信待機スイッチをオンにしてください。"
+                                "新しいリモコンを登録するには、受信画面の「ペアリングモード」をONにしてください。"
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (advActive) {
+                            color = if (pairingActive) {
                                 MaterialTheme.colorScheme.primary
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -361,7 +357,7 @@ fun ConnectionGuideSheet(
                 }
             }
 
-            // 4. Step 6: BLE Peripheral Support Check
+            // 4. Step 6: Hardware Compatibility Check (clean Japanese labels)
             OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
@@ -387,17 +383,17 @@ fun ConnectionGuideSheet(
                     Spacer(modifier = Modifier.width(10.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Step 6 • リモコン側／受信側ハードウェア対応状況",
+                            text = "Step 6 • リモコン側／受信側の対応状況",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                         )
                         Text(
                             text = when (support) {
                                 PeripheralSupportStatus.SUPPORTED ->
-                                    "リモコン側: 対応 ／ 受信側 (BLE Peripheral): 対応"
+                                    "リモコン側: 対応 ／ 受信側: 対応"
                                 PeripheralSupportStatus.BLUETOOTH_DISABLED ->
-                                    "リモコン側: 対応 ／ 受信側: Bluetooth オンで判定可能"
+                                    "リモコン側: 対応 ／ 受信側: Bluetooth をオンにすると判定できます"
                                 PeripheralSupportStatus.UNSUPPORTED ->
-                                    "リモコン側: 対応 ／ 受信側 (BLE Peripheral): 非対応（リモコン専用）"
+                                    "リモコン側: 対応 ／ 受信側: 非対応（リモコン専用）"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (support == PeripheralSupportStatus.UNSUPPORTED) {
@@ -507,7 +503,7 @@ private fun ScannedDeviceRow(
                 }
             }
             Text(
-                text = "${device.address} • RSSI ${device.rssi} dBm",
+                text = "${device.address} • 電波強度 ${device.rssi} dBm",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

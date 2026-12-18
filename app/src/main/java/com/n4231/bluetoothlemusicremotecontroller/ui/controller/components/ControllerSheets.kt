@@ -21,12 +21,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.BluetoothConnected
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -53,22 +55,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.n4231.bluetoothlemusicremotecontroller.ble.ScannedBleDevice
 import com.n4231.bluetoothlemusicremotecontroller.data.model.HistoryTrackItemDto
 import com.n4231.bluetoothlemusicremotecontroller.data.model.MediaMetadataDto
 import com.n4231.bluetoothlemusicremotecontroller.data.model.PlaybackQueueDto
 import com.n4231.bluetoothlemusicremotecontroller.data.model.QueueTrackItemDto
+import com.n4231.bluetoothlemusicremotecontroller.ui.RegisteredDeviceUiItem
 
 /**
- * Dialog triggered by tapping the "接続先" chip, allowing the user to view all paired (bonded)
- * Bluetooth devices and switch connection to any device with one tap.
+ * Dialog triggered by tapping the "接続先" chip, displaying ONLY devices paired/registered
+ * through PocketTune Remote. If a device has been unpaired in Android Bluetooth settings,
+ * clearly notifies the user that pairing was removed and prompts them to reconnect.
  */
 @Composable
 fun PairedDevicePickerDialog(
-    bondedDevices: List<ScannedBleDevice>,
-    connectedAddress: String,
-    lastConnectedAddress: String,
-    onSelectDevice: (ScannedBleDevice) -> Unit,
+    registeredDevices: List<RegisteredDeviceUiItem>,
+    onSelectDevice: (RegisteredDeviceUiItem) -> Unit,
+    onRemoveDevice: (String) -> Unit,
     onOpenScanGuide: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -83,16 +85,16 @@ fun PairedDevicePickerDialog(
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "ペアリング済みの端末から接続先を選択できます。",
+                    text = "このアプリからペアリングした受信端末のみを表示しています。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(modifier = Modifier.height(10.dp))
 
-                if (bondedDevices.isEmpty()) {
+                if (registeredDevices.isEmpty()) {
                     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "ペアリング済みの Bluetooth 端末が見つかりませんでした。下のボタンから新しい受信端末をスキャンしてペアリングしてください。",
+                            text = "このアプリからペアリングされた端末がまだありません。下のボタンから受信端末をスキャンしてペアリングしてください。",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(12.dp)
@@ -102,87 +104,18 @@ fun PairedDevicePickerDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 300.dp)
+                            .heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         items(
-                            items = bondedDevices,
+                            items = registeredDevices,
                             key = { it.address }
                         ) { device ->
-                            val isCurrent = device.address == connectedAddress && connectedAddress.isNotBlank()
-                            val isLast = !isCurrent && device.address == lastConnectedAddress
-
-                            Surface(
-                                onClick = { onSelectDevice(device) },
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (isCurrent) {
-                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                                } else {
-                                    MaterialTheme.colorScheme.surface
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 3.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = if (isCurrent) {
-                                            Icons.Default.BluetoothConnected
-                                        } else {
-                                            Icons.Default.PhoneAndroid
-                                        },
-                                        contentDescription = null,
-                                        tint = if (isCurrent) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = device.name,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
-                                            ),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = device.address,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    if (isCurrent || isLast) {
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = if (isCurrent) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.secondaryContainer
-                                            }
-                                        ) {
-                                            Text(
-                                                text = if (isCurrent) "接続中" else "前回",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = if (isCurrent) {
-                                                    MaterialTheme.colorScheme.onPrimary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                                },
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            RegisteredDeviceRowCard(
+                                device = device,
+                                onSelect = { onSelectDevice(device) },
+                                onRemove = { onRemoveDevice(device.address) }
+                            )
                         }
                     }
                 }
@@ -213,6 +146,134 @@ fun PairedDevicePickerDialog(
     )
 }
 
+@Composable
+private fun RegisteredDeviceRowCard(
+    device: RegisteredDeviceUiItem,
+    onSelect: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val containerColor = when {
+        device.isPairingRemoved -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+        device.isConnected -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+    }
+
+    Surface(
+        onClick = onSelect,
+        enabled = !device.isPairingRemoved,
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = when {
+                        device.isPairingRemoved -> Icons.Default.WarningAmber
+                        device.isConnected -> Icons.Default.BluetoothConnected
+                        else -> Icons.Default.PhoneAndroid
+                    },
+                    contentDescription = null,
+                    tint = when {
+                        device.isPairingRemoved -> MaterialTheme.colorScheme.error
+                        device.isConnected -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = device.name,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (device.isConnected) FontWeight.Bold else FontWeight.SemiBold
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = device.address,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                when {
+                    device.isConnected -> {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = "接続中",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    device.isPairingRemoved -> {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.error
+                        ) {
+                            Text(
+                                text = "解除済み",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onError,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    device.isLastConnected -> {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = "前回",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (!device.isConnected) {
+                    IconButton(
+                        onClick = onRemove,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DeleteOutline,
+                            contentDescription = "登録リストから削除",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            if (device.isPairingRemoved) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "両方の端末からペアリングを解除し、新規端末から登録してください。",
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.error
+                )
+            }
+        }
+    }
+}
+
 /**
  * BottomSheet triggered by the Queue/List button to the right of Next Track.
  * Displays the active MediaSession playback queue (with tap-to-jump playback via skipToQueueItem)
@@ -223,6 +284,7 @@ fun PairedDevicePickerDialog(
 fun PlaybackQueueSheet(
     queueDto: PlaybackQueueDto,
     currentMetadata: MediaMetadataDto,
+    isShuffleEnabled: Boolean,
     localHistoryFallback: List<HistoryTrackItemDto>,
     onSelectQueueTrack: (Long) -> Unit,
     onRefreshQueue: () -> Unit,
@@ -299,6 +361,32 @@ fun PlaybackQueueSheet(
             Spacer(modifier = Modifier.height(12.dp))
 
             if (selectedTab == 0) {
+                if (isShuffleEnabled && queueDto.queueItems.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp)
+                    ) {
+                        Text(
+                            text = "シャッフル再生中（再生アプリ側の元の曲順リストを表示しています）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                if (queueDto.totalQueueSize > queueDto.queueItems.size && queueDto.queueItems.isNotEmpty()) {
+                    val rangeStart = queueDto.windowStartIndex + 1
+                    val rangeEnd = queueDto.windowStartIndex + queueDto.queueItems.size
+                    Text(
+                        text = "全 ${queueDto.totalQueueSize} 曲中 ${rangeStart}〜${rangeEnd} 曲目を表示中",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                }
                 if (queueDto.queueItems.isEmpty()) {
                     EmptyQueueFallbackSection(
                         currentMetadata = currentMetadata,
@@ -545,7 +633,7 @@ private fun EmptyQueueFallbackSection(
         OutlinedCard(modifier = Modifier.fillMaxWidth()) {
             val appDesc = if (appName.isNotBlank()) "（$appName）" else ""
             Text(
-                text = "現在再生中の音楽アプリ$appDesc から次曲キュー情報が公開されていません（アプリ側の仕様により MediaSession Queue が空の場合があります）。上部の「再生履歴」タブで再生した楽曲一覧を確認できます。",
+                text = "現在再生中の音楽アプリ$appDesc から次曲リスト情報が公開されていません。上部の「再生履歴」タブで再生した楽曲一覧を確認できます。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(14.dp)

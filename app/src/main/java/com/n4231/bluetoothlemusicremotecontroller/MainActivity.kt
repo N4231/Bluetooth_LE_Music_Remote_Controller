@@ -2,6 +2,7 @@ package com.n4231.bluetoothlemusicremotecontroller
 
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -270,15 +271,21 @@ private fun PocketTuneRoot(viewModel: MainViewModel) {
 
         val btStateReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
-                if (intent.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+                if (intent.action == BluetoothAdapter.ACTION_STATE_CHANGED ||
+                    intent.action == BluetoothDevice.ACTION_BOND_STATE_CHANGED
+                ) {
                     viewModel.refreshSystemHealth()
                 }
             }
         }
+        val btFilter = IntentFilter().apply {
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+        }
         ContextCompat.registerReceiver(
             context,
             btStateReceiver,
-            IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED),
+            btFilter,
             ContextCompat.RECEIVER_EXPORTED
         )
 
@@ -322,12 +329,12 @@ private fun PocketTuneRoot(viewModel: MainViewModel) {
                         onPlayPauseClick = viewModel::onPlayPauseClick,
                         onNextClick = viewModel::onNextClick,
                         onOpenQueueClick = viewModel::openQueueSheet,
+                        onToggleShuffleClick = viewModel::onToggleShuffleClick,
+                        onCycleRepeatClick = viewModel::onCycleRepeatClick,
                         onSeekChange = viewModel::onSeekDragChange,
                         onSeekFinished = viewModel::onSeekDragFinished,
                         onVolumeDownClick = viewModel::onVolumeStepDown,
-                        onVolumeUpClick = viewModel::onVolumeStepUp,
-                        onVolumeSliderChange = viewModel::onVolumeSliderChange,
-                        onVolumeSliderFinished = viewModel::onVolumeSliderFinished
+                        onVolumeUpClick = viewModel::onVolumeStepUp
                     )
                 }
 
@@ -335,6 +342,7 @@ private fun PocketTuneRoot(viewModel: MainViewModel) {
                     ReceiverScreen(
                         uiState = uiState,
                         onToggleReceiverService = viewModel::setReceiverServiceEnabled,
+                        onTogglePairingMode = viewModel::setPairingMode,
                         onToggleAutoStartOnBoot = viewModel::setAutoStartOnBoot,
                         onSwitchToControllerRole = { viewModel.switchRole(AppRole.CONTROLLER) },
                         onRequestEnableBluetooth = requestEnableBluetooth,
@@ -366,13 +374,12 @@ private fun PocketTuneRoot(viewModel: MainViewModel) {
         }
     )
 
-    // Paired Bluetooth Devices Quick Switcher Dialog (from tapping "接続先: ...")
+    // App-Registered Devices Quick Switcher Dialog (from tapping "接続先: ...")
     if (uiState.isPairedDevicesDialogVisible) {
         PairedDevicePickerDialog(
-            bondedDevices = uiState.controllerState.bondedDevices,
-            connectedAddress = uiState.controllerState.connectedDeviceAddress,
-            lastConnectedAddress = uiState.settings.lastConnectedMac,
-            onSelectDevice = viewModel::switchToPairedDevice,
+            registeredDevices = uiState.registeredDeviceItems,
+            onSelectDevice = viewModel::connectToRegisteredDevice,
+            onRemoveDevice = viewModel::removeRegisteredDevice,
             onOpenScanGuide = { viewModel.setGuideSheetVisible(true) },
             onDismiss = viewModel::dismissPairedDevicesDialog
         )
@@ -383,6 +390,7 @@ private fun PocketTuneRoot(viewModel: MainViewModel) {
         PlaybackQueueSheet(
             queueDto = uiState.controllerState.playbackQueue,
             currentMetadata = uiState.controllerState.metadata,
+            isShuffleEnabled = uiState.displayShuffleMode == "on",
             localHistoryFallback = uiState.localSessionHistory,
             onSelectQueueTrack = viewModel::onQueueTrackSelected,
             onRefreshQueue = viewModel::onRefreshQueueClick,

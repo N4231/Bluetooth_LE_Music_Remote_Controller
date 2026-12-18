@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,9 +50,9 @@ import com.n4231.bluetoothlemusicremotecontroller.ui.controller.components.Trans
 
 /**
  * 3-tier one-handed Controller screen:
- * - Tappable connection target pill to switch among paired Bluetooth devices
+ * - Tappable connection target pill to switch among app-registered devices (with unbond detection)
  * - Tier 1: Square album artwork, marquee track title/artist/album, interpolated seek slider
- * - Tier 2: Transport row ([Mute] [Prev] [64dp Play-Pause] [Next] [Queue]) & Volume row
+ * - Tier 2: Transport row ([Mute] [Prev] [64dp Play-Pause] [Next] [Queue]) & [Shuffle/Repeat + Numeric Volume]
  * - Tier 3: Playback phone Audio Output & Battery ElevatedCard
  */
 @Composable
@@ -67,12 +68,12 @@ fun ControllerScreen(
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
     onOpenQueueClick: () -> Unit,
+    onToggleShuffleClick: () -> Unit,
+    onCycleRepeatClick: () -> Unit,
     onSeekChange: (Long) -> Unit,
     onSeekFinished: () -> Unit,
     onVolumeDownClick: () -> Unit,
     onVolumeUpClick: () -> Unit,
-    onVolumeSliderChange: (Int) -> Unit,
-    onVolumeSliderFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ble = uiState.controllerState
@@ -94,7 +95,8 @@ fun ControllerScreen(
                 nextRetrySec = ble.nextRetryDelaySec,
                 lastDeviceName = uiState.settings.lastConnectedName,
                 hasLastMac = uiState.settings.lastConnectedMac.isNotBlank(),
-                hasBondedDevices = ble.bondedDevices.isNotEmpty(),
+                hasRegisteredDevices = uiState.registeredDeviceItems.isNotEmpty(),
+                isLastPairingRemoved = uiState.isLastConnectedPairingRemoved,
                 errorMessage = ble.errorMessage,
                 onOpenGuide = onOpenConnectionGuide,
                 onOpenPairedPicker = onOpenPairedDevicesPicker,
@@ -104,7 +106,7 @@ fun ControllerScreen(
             )
         }
 
-        // Connected peer bar — Tapping "接続先: ..." opens the Paired Devices Switcher!
+        // Connected peer bar — Tapping "接続先: ..." opens App-Registered Device Switcher
         AnimatedVisibility(visible = isConnected) {
             Row(
                 modifier = Modifier
@@ -141,7 +143,7 @@ fun ControllerScreen(
                         Spacer(modifier = Modifier.width(2.dp))
                         Icon(
                             imageVector = Icons.Default.ArrowDropDown,
-                            contentDescription = "ペアリング済み端末から変更",
+                            contentDescription = "登録済み端末から変更",
                             tint = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.size(20.dp)
                         )
@@ -208,10 +210,12 @@ fun ControllerScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Tier 2 (Middle): Transport ([Mute] [Prev] [Play/Pause] [Next] [Queue]) & Volume Controls
+        // Tier 2 (Middle): Transport + Shuffle/Repeat + Numeric Volume Stepper
         TransportAndVolumeControls(
             isPlaying = ble.playbackState.isPlaying,
             isMuted = uiState.isMuted,
+            shuffleMode = uiState.displayShuffleMode,
+            repeatMode = uiState.displayRepeatMode,
             volume = uiState.displayVolume,
             maxVolume = ble.playbackState.maxVolume,
             enabled = isConnected,
@@ -220,10 +224,10 @@ fun ControllerScreen(
             onPlayPauseClick = onPlayPauseClick,
             onNextClick = onNextClick,
             onQueueClick = onOpenQueueClick,
+            onToggleShuffleClick = onToggleShuffleClick,
+            onCycleRepeatClick = onCycleRepeatClick,
             onVolumeDownClick = onVolumeDownClick,
-            onVolumeUpClick = onVolumeUpClick,
-            onVolumeSliderChange = onVolumeSliderChange,
-            onVolumeSliderFinished = onVolumeSliderFinished
+            onVolumeUpClick = onVolumeUpClick
         )
 
         Spacer(modifier = Modifier.height(16.dp))
@@ -243,7 +247,8 @@ private fun ConnectionQuickBanner(
     nextRetrySec: Int,
     lastDeviceName: String,
     hasLastMac: Boolean,
-    hasBondedDevices: Boolean,
+    hasRegisteredDevices: Boolean,
+    isLastPairingRemoved: Boolean,
     errorMessage: String?,
     onOpenGuide: () -> Unit,
     onOpenPairedPicker: () -> Unit,
@@ -254,7 +259,11 @@ private fun ConnectionQuickBanner(
     OutlinedCard(
         modifier = modifier.fillMaxWidth(),
         colors = CardDefaults.outlinedCardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            containerColor = if (isLastPairingRemoved && status == ConnectionStatus.DISCONNECTED) {
+                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+            }
         )
     ) {
         Column(
@@ -324,7 +333,7 @@ private fun ConnectionQuickBanner(
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             modifier = Modifier.weight(1f)
                         )
-                        if (hasBondedDevices) {
+                        if (hasRegisteredDevices) {
                             TextButton(onClick = onOpenPairedPicker) {
                                 Icon(
                                     imageVector = Icons.Default.SwapHoriz,
@@ -336,6 +345,25 @@ private fun ConnectionQuickBanner(
                             }
                         }
                     }
+
+                    if (isLastPairingRemoved) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.WarningAmber,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "両方の端末からペアリングを解除し、新規端末から登録してください。",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+
                     if (!errorMessage.isNullOrBlank()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
@@ -361,7 +389,7 @@ private fun ConnectionQuickBanner(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("端末を探す")
                         }
-                        if (hasLastMac) {
+                        if (hasLastMac && !isLastPairingRemoved) {
                             FilledTonalButton(
                                 onClick = onReconnectLast,
                                 modifier = Modifier.weight(1f)

@@ -68,7 +68,8 @@ data class ControllerBleState(
     val reconnectAttempt: Int = 0,
     val nextRetryDelaySec: Int = 0,
     val scannedDevices: List<ScannedBleDevice> = emptyList(),
-    val bondedDevices: List<ScannedBleDevice> = emptyList(),
+    val osBondedAddresses: Set<String> = emptySet(),
+    val canVerifyOsBondState: Boolean = false,
     val metadata: MediaMetadataDto = MediaMetadataDto(),
     val playbackState: PlaybackStateDto = PlaybackStateDto(),
     val audioOutput: AudioOutputInfo = AudioOutputInfo(),
@@ -123,6 +124,7 @@ class BleClientManager(
     private var reconnectJob: Job? = null
     private var handshakeJob: Job? = null
     private var artworkRetryJob: Job? = null
+    private var postCommandSyncJob: Job? = null
 
     var onDeviceConnected: ((address: String, name: String) -> Unit)? = null
 
@@ -145,35 +147,33 @@ class BleClientManager(
 
     @SuppressLint("MissingPermission")
     fun refreshBondedDevices() {
-        if (!BlePermissionHelper.hasConnectPermission(context)) {
-            _state.update { it.copy(bondedDevices = emptyList()) }
+        if (!BlePermissionHelper.hasConnectPermission(context) ||
+            !BlePermissionHelper.isBluetoothEnabled(context)
+        ) {
+            _state.update {
+                it.copy(
+                    osBondedAddresses = emptySet(),
+                    canVerifyOsBondState = false
+                )
+            }
             return
         }
         val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
         val adapter = btManager?.adapter
-        val bondedSet = try {
-            adapter?.bondedDevices.orEmpty()
+        val bondedAddresses = try {
+            adapter?.bondedDevices
+                ?.mapNotNull { it.address?.uppercase() }
+                ?.toSet()
+                .orEmpty()
         } catch (_: SecurityException) {
             emptySet()
         }
-        val currentAddr = _state.value.connectedDeviceAddress
-        val list = bondedSet.map { dev ->
-            val name = try {
-                dev.name?.takeIf { it.isNotBlank() } ?: dev.address
-            } catch (_: SecurityException) {
-                dev.address
-            }
-            ScannedBleDevice(
-                address = dev.address,
-                name = name,
-                rssi = 0,
-                isBonded = true
+        _state.update {
+            it.copy(
+                osBondedAddresses = bondedAddresses,
+                canVerifyOsBondState = adapter != null
             )
-        }.sortedWith(
-            compareByDescending<ScannedBleDevice> { it.address == currentAddr }
-                .thenBy { it.name.lowercase() }
-        )
-        _state.update { it.copy(bondedDevices = list) }
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -260,6 +260,14 @@ class BleClientManager(
     private fun handleScanResult(result: ScanResult) {
         if (!BlePermissionHelper.hasConnectPermission(context)) return
         val device = result.device ?: return
+
+        // Show ONLY receivers that currently have Pairing Mode turned ON
+        val mfgData = result.scanRecord?.getManufacturerSpecificData(BleConstants.MANUFACTURER_ID)
+        val isPairingModeOn = mfgData != null &&
+            mfgData.isNotEmpty() &&
+            mfgData[0] == BleConstants.PAIRING_MODE_ON_BYTE
+        if (!isPairingModeOn) return
+
         val name = try {
             device.name ?: result.scanRecord?.deviceName ?: "PocketTune 受信端末"
         } catch (_: SecurityException) {
@@ -506,6 +514,8 @@ class BleClientManager(
         handshakeJob = null
         artworkRetryJob?.cancel()
         artworkRetryJob = null
+        postCommandSyncJob?.cancel()
+        postCommandSyncJob = null
         operationQueue.clearAll()
 
         val oldGatt: BluetoothGatt?
@@ -552,8 +562,45 @@ class BleClientManager(
             } else {
                 ControllerBleState(
                     scannedDevices = current.scannedDevices,
-                    bondedDevices = current.bondedDevices
+                    osBondedAddresses = current.osBondedAddresses,
+                    canVerifyOsBondState = current.canVerifyOsBondState
                 )
+            }
+        }
+    }
+
+    /**
+     * Forces a clean disconnect -> close -> immediate reconnect to guarantee full GATT
+     * re-synchronization (MTU, CCCD, metadata, playback state, audio output, artwork, queue).
+     */
+    @SuppressLint("MissingPermission")
+    fun forceReconnectAndSync() {
+        val address = _state.value.connectedDeviceAddress.ifBlank { targetReconnectAddress }
+        val name = _state.value.connectedDeviceName.ifBlank { targetReconnectName }
+        if (address.isBlank() ||
+            !BlePermissionHelper.isBluetoothEnabled(context) ||
+            !BlePermissionHelper.hasConnectPermission(context)
+        ) {
+            return
+        }
+        val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val device = try {
+            btManager?.adapter?.getRemoteDevice(address)
+        } catch (_: Exception) {
+            null
+        } ?: return
+
+        manualDisconnectRequested = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        artworkAssembler.resetSession()
+        queueAssembler.reset()
+
+        scope.launch {
+            closeActiveGatt()
+            delay(200L)
+            if (!manualDisconnectRequested) {
+                openGattConnectionInternal(device, name, isReconnect = false)
             }
         }
     }
@@ -567,7 +614,7 @@ class BleClientManager(
         val payload = BleConstants.json.encodeToString(BleCommand.serializer(), command)
             .toByteArray(Charsets.UTF_8)
 
-        operationQueue.launchHighPriority("cmd:${command.cmd}") {
+        operationQueue.launchHighPriority("cmd:${command.cmd}", timeoutMs = 1200L) {
             val gatt = synchronized(gattLock) { bluetoothGatt } ?: return@launchHighPriority false
             val service = gatt.getService(BleConstants.SERVICE_UUID) ?: return@launchHighPriority false
             val characteristic = service.getCharacteristic(BleConstants.CHAR_COMMAND_UUID)
@@ -579,6 +626,58 @@ class BleClientManager(
                 payload = payload,
                 writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
             )
+        }
+
+        schedulePostCommandVerificationRead(command.cmd)
+    }
+
+    /**
+     * After any user control button is pressed, actively reads the authoritative GATT
+     * PlaybackState (and Metadata when changing tracks) after 350ms so UI never goes stale
+     * even if a BLE Notify packet was dropped during rapid state transitions.
+     */
+    @SuppressLint("MissingPermission")
+    private fun schedulePostCommandVerificationRead(cmd: String) {
+        if (cmd == BleCommand.REFRESH_ALL || cmd == BleCommand.REQUEST_QUEUE) return
+
+        val needsMetadata = cmd in setOf(
+            BleCommand.NEXT,
+            BleCommand.PREV,
+            BleCommand.SKIP_TO_QUEUE_ITEM,
+            BleCommand.PLAY_PAUSE,
+            BleCommand.PLAY
+        )
+
+        postCommandSyncJob?.cancel()
+        postCommandSyncJob = scope.launch {
+            delay(380L)
+            if (_state.value.connectionStatus != ConnectionStatus.CONNECTED) return@launch
+            if (!BlePermissionHelper.hasConnectPermission(context)) return@launch
+
+            val gatt = synchronized(gattLock) { bluetoothGatt } ?: return@launch
+            val service = gatt.getService(BleConstants.SERVICE_UUID) ?: return@launch
+
+            if (needsMetadata) {
+                service.getCharacteristic(BleConstants.CHAR_METADATA_UUID)?.let { metaChar ->
+                    operationQueue.enqueueHighPriority("verifyMeta", timeoutMs = 1200L) {
+                        try {
+                            gatt.readCharacteristic(metaChar)
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                }
+            }
+
+            service.getCharacteristic(BleConstants.CHAR_PLAYBACK_STATE_UUID)?.let { pbChar ->
+                operationQueue.enqueueHighPriority("verifyPlayback", timeoutMs = 1200L) {
+                    try {
+                        gatt.readCharacteristic(pbChar)
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+            }
         }
     }
 

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,11 +24,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
@@ -38,6 +39,9 @@ import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Repeat
+import androidx.compose.material.icons.filled.RepeatOne
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.CardDefaults
@@ -60,12 +64,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.n4231.bluetoothlemusicremotecontroller.data.model.AudioOutputInfo
+import com.n4231.bluetoothlemusicremotecontroller.data.model.PlaybackStateDto
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -194,11 +200,9 @@ fun TrackMetadataHeader(
     modifier: Modifier = Modifier
 ) {
     val displayTitle = title.ifBlank { "再生中のメディアなし" }
-    val subtitle = buildString {
-        if (artist.isNotBlank()) append(artist)
-        if (artist.isNotBlank() && album.isNotBlank()) append(" • ")
-        if (album.isNotBlank()) append(album)
-    }.ifBlank { "受信端末で音楽アプリを再生すると同期されます" }
+    val displayArtist = artist.ifBlank {
+        if (title.isBlank()) "受信端末で音楽アプリを再生すると同期されます" else ""
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -214,18 +218,34 @@ fun TrackMetadataHeader(
                 .fillMaxWidth()
                 .basicMarquee()
         )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center,
-            modifier = Modifier
-                .fillMaxWidth()
-                .basicMarquee()
-        )
+        if (displayArtist.isNotBlank()) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = displayArtist,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .basicMarquee()
+            )
+        }
+        if (album.isNotBlank()) {
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = album,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .basicMarquee()
+            )
+        }
     }
 }
 
@@ -285,6 +305,8 @@ fun PlaybackSeekBar(
 fun TransportAndVolumeControls(
     isPlaying: Boolean,
     isMuted: Boolean,
+    shuffleMode: String,
+    repeatMode: String,
     volume: Int,
     maxVolume: Int,
     enabled: Boolean,
@@ -293,19 +315,32 @@ fun TransportAndVolumeControls(
     onPlayPauseClick: () -> Unit,
     onNextClick: () -> Unit,
     onQueueClick: () -> Unit,
+    onToggleShuffleClick: () -> Unit,
+    onCycleRepeatClick: () -> Unit,
     onVolumeDownClick: () -> Unit,
     onVolumeUpClick: () -> Unit,
-    onVolumeSliderChange: (Int) -> Unit,
-    onVolumeSliderFinished: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val safeMax = maxVolume.coerceAtLeast(1)
+    val isShuffleOn = shuffleMode == PlaybackStateDto.SHUFFLE_ON
+    val isRepeatActive = repeatMode == PlaybackStateDto.REPEAT_ALL ||
+        repeatMode == PlaybackStateDto.REPEAT_ONE
+    val repeatIcon = if (repeatMode == PlaybackStateDto.REPEAT_ONE) {
+        Icons.Default.RepeatOne
+    } else {
+        Icons.Default.Repeat
+    }
+    val repeatLabel = when (repeatMode) {
+        PlaybackStateDto.REPEAT_ALL -> "全曲"
+        PlaybackStateDto.REPEAT_ONE -> "1曲"
+        else -> "OFF"
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Transport Control Row: [Mute] [Prev] [64dp Play/Pause] [Next] [Queue/List]
+        // Row 1: Transport Controls ([Mute] [Prev] [64dp Play/Pause] [Next] [Queue/List])
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
@@ -399,92 +434,155 @@ fun TransportAndVolumeControls(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(18.dp))
 
-        // Volume Control Row: (-) / Step Slider + Level Indicator / (+)
+        // Row 2: [Shuffle] [Repeat]   +   Numeric Volume Stepper ([-] 8 [+])
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            OutlinedIconButton(
-                onClick = onVolumeDownClick,
-                enabled = enabled,
-                modifier = Modifier.size(42.dp)
+            // Left: Shuffle & Repeat Mode Toggle Buttons with State Display
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.Remove,
-                    contentDescription = "音量を下げる",
-                    modifier = Modifier.size(20.dp)
+                ModeTogglePill(
+                    icon = Icons.Default.Shuffle,
+                    label = if (isShuffleOn) "ON" else "OFF",
+                    contentDescription = "シャッフル切替 (${if (isShuffleOn) "オン" else "オフ"})",
+                    isActive = isShuffleOn,
+                    enabled = enabled,
+                    onClick = onToggleShuffleClick
+                )
+
+                ModeTogglePill(
+                    icon = repeatIcon,
+                    label = repeatLabel,
+                    contentDescription = "リピート切替 ($repeatLabel)",
+                    isActive = isRepeatActive,
+                    enabled = enabled,
+                    onClick = onCycleRepeatClick
                 )
             }
 
-            Column(modifier = Modifier.weight(1f)) {
+            // Right: Compact Numeric Volume Stepper ([-] volume [+]) without slider
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedIconButton(
+                        onClick = onVolumeDownClick,
+                        enabled = enabled,
+                        modifier = Modifier.size(38.dp)
+                    ) {
                         Icon(
-                            imageVector = if (isMuted) {
-                                Icons.AutoMirrored.Filled.VolumeOff
-                            } else {
-                                Icons.AutoMirrored.Filled.VolumeDown
-                            },
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = if (isMuted) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
+                            imageVector = Icons.Default.Remove,
+                            contentDescription = "音量を下げる",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .widthIn(min = 52.dp)
+                            .padding(horizontal = 6.dp)
+                    ) {
+                        Text(
+                            text = "${volume.coerceIn(0, safeMax)}",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = when {
+                                !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                isMuted -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurface
                             }
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (isMuted) "ミュート中" else "音量",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (isMuted) {
+                            text = if (isMuted && enabled) "ミュート" else "/ $safeMax",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isMuted && enabled) {
                                 MaterialTheme.colorScheme.error
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
                     }
-                    Text(
-                        text = "$volume / $safeMax",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = if (isMuted) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.primary
-                        }
-                    )
-                }
-                Slider(
-                    value = volume.coerceIn(0, safeMax).toFloat(),
-                    onValueChange = { onVolumeSliderChange(it.roundToInt()) },
-                    onValueChangeFinished = onVolumeSliderFinished,
-                    valueRange = 0f..safeMax.toFloat(),
-                    steps = (safeMax - 1).coerceAtLeast(0),
-                    enabled = enabled,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
 
-            OutlinedIconButton(
-                onClick = onVolumeUpClick,
-                enabled = enabled,
-                modifier = Modifier.size(42.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "音量を上げる",
-                    modifier = Modifier.size(20.dp)
-                )
+                    OutlinedIconButton(
+                        onClick = onVolumeUpClick,
+                        enabled = enabled,
+                        modifier = Modifier.size(38.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "音量を上げる",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun ModeTogglePill(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    isActive: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val containerColor = when {
+        !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        isActive -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+    }
+    val contentColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        isActive -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val borderStroke = if (isActive && enabled) {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f))
+    } else {
+        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    }
+
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(22.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        border = borderStroke
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
+                ),
+                maxLines = 1
+            )
         }
     }
 }

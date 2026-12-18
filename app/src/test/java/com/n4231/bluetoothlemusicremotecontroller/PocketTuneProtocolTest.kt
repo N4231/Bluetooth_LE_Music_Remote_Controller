@@ -92,10 +92,26 @@ class PocketTuneProtocolTest {
             positionMs = 62_000L,
             volume = 8,
             maxVolume = 15,
-            timestamp = 1766047704000L
+            timestamp = 1766047704000L,
+            shuffleMode = PlaybackStateDto.SHUFFLE_ON,
+            repeatMode = PlaybackStateDto.REPEAT_ONE
         )
         val pbJson = BleConstants.json.encodeToString(PlaybackStateDto.serializer(), pb)
-        assertTrue(BleConstants.json.decodeFromString<PlaybackStateDto>(pbJson).isPlaying)
+        val decodedPb = BleConstants.json.decodeFromString<PlaybackStateDto>(pbJson)
+        assertTrue(decodedPb.isPlaying)
+        assertTrue(decodedPb.isShuffleEnabled)
+        assertEquals(PlaybackStateDto.REPEAT_ONE, decodedPb.repeatMode)
+        assertEquals(PlaybackStateDto.REPEAT_ALL, PlaybackStateDto.nextRepeatMode(PlaybackStateDto.REPEAT_OFF))
+        assertEquals(PlaybackStateDto.REPEAT_ONE, PlaybackStateDto.nextRepeatMode(PlaybackStateDto.REPEAT_ALL))
+        assertEquals(PlaybackStateDto.REPEAT_OFF, PlaybackStateDto.nextRepeatMode(PlaybackStateDto.REPEAT_ONE))
+
+        val shuffleCmdJson = BleConstants.json.encodeToString(
+            BleCommand.serializer(),
+            BleCommand(cmd = BleCommand.SHUFFLE_TOGGLE, mode = PlaybackStateDto.SHUFFLE_ON)
+        )
+        val decodedShuffleCmd = BleConstants.json.decodeFromString<BleCommand>(shuffleCmdJson)
+        assertEquals(BleCommand.SHUFFLE_TOGGLE, decodedShuffleCmd.cmd)
+        assertEquals(PlaybackStateDto.SHUFFLE_ON, decodedShuffleCmd.mode)
 
         val audio = AudioOutputInfo(
             type = AudioOutputInfo.TYPE_BLUETOOTH,

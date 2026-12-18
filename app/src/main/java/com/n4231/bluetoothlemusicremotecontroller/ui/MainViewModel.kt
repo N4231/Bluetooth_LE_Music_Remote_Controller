@@ -12,12 +12,13 @@ import com.n4231.bluetoothlemusicremotecontroller.ble.ConnectionStatus
 import com.n4231.bluetoothlemusicremotecontroller.ble.ControllerBleState
 import com.n4231.bluetoothlemusicremotecontroller.ble.PeripheralSupportStatus
 import com.n4231.bluetoothlemusicremotecontroller.ble.ReceiverBleState
-import com.n4231.bluetoothlemusicremotecontroller.ble.ScannedBleDevice
 import com.n4231.bluetoothlemusicremotecontroller.data.AppRole
 import com.n4231.bluetoothlemusicremotecontroller.data.SettingsSnapshot
 import com.n4231.bluetoothlemusicremotecontroller.data.model.AudioOutputInfo
 import com.n4231.bluetoothlemusicremotecontroller.data.model.BleCommand
 import com.n4231.bluetoothlemusicremotecontroller.data.model.HistoryTrackItemDto
+import com.n4231.bluetoothlemusicremotecontroller.data.model.PlaybackStateDto
+import com.n4231.bluetoothlemusicremotecontroller.media.ControllerNotificationService
 import com.n4231.bluetoothlemusicremotecontroller.media.LocalMediaSnapshot
 import com.n4231.bluetoothlemusicremotecontroller.media.MediaMonitorListener
 import com.n4231.bluetoothlemusicremotecontroller.media.ReceiverService
@@ -42,6 +43,15 @@ enum class FirstLaunchStage {
     CAPABILITY_RESULT
 }
 
+data class RegisteredDeviceUiItem(
+    val address: String,
+    val name: String,
+    val isBondedInOs: Boolean,
+    val isPairingRemoved: Boolean,
+    val isConnected: Boolean,
+    val isLastConnected: Boolean
+)
+
 data class SystemHealthState(
     val isBluetoothEnabled: Boolean = false,
     val hasRuntimePermissions: Boolean = false,
@@ -60,9 +70,13 @@ data class MainUiState(
     val settings: SettingsSnapshot = SettingsSnapshot(),
     val systemHealth: SystemHealthState = SystemHealthState(),
     val controllerState: ControllerBleState = ControllerBleState(),
+    val registeredDeviceItems: List<RegisteredDeviceUiItem> = emptyList(),
+    val isLastConnectedPairingRemoved: Boolean = false,
     val interpolatedPositionMs: Long = 0L,
     val displayVolume: Int = 0,
     val isMuted: Boolean = false,
+    val displayShuffleMode: String = PlaybackStateDto.SHUFFLE_OFF,
+    val displayRepeatMode: String = PlaybackStateDto.REPEAT_OFF,
     val localSessionHistory: List<HistoryTrackItemDto> = emptyList(),
     val receiverBleState: ReceiverBleState = ReceiverBleState(),
     val isReceiverServiceRunning: Boolean = false,
@@ -86,7 +100,6 @@ class MainViewModel(
 
     private var interpolationJob: Job? = null
     private var seekDebounceJob: Job? = null
-    private var volumeDebounceJob: Job? = null
 
     @Volatile
     private var positionAnchorMs: Long = 0L
@@ -94,8 +107,6 @@ class MainViewModel(
     private var positionAnchorElapsedMs: Long = 0L
     @Volatile
     private var isUserDraggingSeek: Boolean = false
-    @Volatile
-    private var isUserDraggingVolume: Boolean = false
     @Volatile
     private var preMuteVolume: Int = 5
 
@@ -107,11 +118,55 @@ class MainViewModel(
         initializeSavedRole()
     }
 
+    private fun computeRegisteredDeviceItems(
+        settings: SettingsSnapshot,
+        ble: ControllerBleState
+    ): Pair<List<RegisteredDeviceUiItem>, Boolean> {
+        val isConnectedNow = ble.connectionStatus == ConnectionStatus.CONNECTED
+        val items = settings.registeredDevices.map { reg ->
+            val connectedThis = isConnectedNow &&
+                ble.connectedDeviceAddress.equals(reg.address, ignoreCase = true)
+            val bondedInOs = if (ble.canVerifyOsBondState) {
+                ble.osBondedAddresses.contains(reg.address.uppercase(Locale.US))
+            } else {
+                true
+            }
+            val pairingRemoved = ble.canVerifyOsBondState && !connectedThis && !bondedInOs
+            RegisteredDeviceUiItem(
+                address = reg.address,
+                name = reg.name.ifBlank { reg.address },
+                isBondedInOs = bondedInOs,
+                isPairingRemoved = pairingRemoved,
+                isConnected = connectedThis,
+                isLastConnected = settings.lastConnectedMac.equals(reg.address, ignoreCase = true)
+            )
+        }.sortedWith(
+            compareByDescending<RegisteredDeviceUiItem> { it.isConnected }
+                .thenByDescending { it.isLastConnected }
+        )
+
+        val lastRemoved = settings.lastConnectedMac.isNotBlank() &&
+            items.firstOrNull { it.address.equals(settings.lastConnectedMac, ignoreCase = true) }
+                ?.isPairingRemoved == true
+
+        return items to lastRemoved
+    }
+
     private fun observeFlows() {
         viewModelScope.launch {
             container.settingsRepository.settingsFlow.collect { snapshot ->
                 container.bleClientManager.setAutoReconnect(snapshot.autoConnect)
-                _uiState.update { it.copy(settings = snapshot) }
+                _uiState.update { current ->
+                    val (items, lastRemoved) = computeRegisteredDeviceItems(
+                        snapshot,
+                        current.controllerState
+                    )
+                    current.copy(
+                        settings = snapshot,
+                        registeredDeviceItems = items,
+                        isLastConnectedPairingRemoved = lastRemoved
+                    )
+                }
             }
         }
 
@@ -137,7 +192,7 @@ class MainViewModel(
                     }
                 }
 
-                if (!isUserDraggingVolume && pb.volume > 0) {
+                if (pb.volume > 0) {
                     preMuteVolume = pb.volume
                 }
 
@@ -167,16 +222,25 @@ class MainViewModel(
                 val historyList = controllerHistoryDeque.toList()
 
                 _uiState.update { current ->
-                    val nextVol = if (!isUserDraggingVolume) pb.volume else current.displayVolume
+                    val (items, lastRemoved) = computeRegisteredDeviceItems(
+                        current.settings,
+                        clientState
+                    )
+                    val resolvedPosition = when {
+                        isUserDraggingSeek -> current.interpolatedPositionMs
+                        !pb.isPlaying -> pb.positionMs
+                        playbackUpdated -> pb.positionMs
+                        else -> current.interpolatedPositionMs
+                    }
                     current.copy(
                         controllerState = clientState,
-                        interpolatedPositionMs = if (!isUserDraggingSeek && playbackUpdated) {
-                            pb.positionMs
-                        } else {
-                            current.interpolatedPositionMs
-                        },
-                        displayVolume = nextVol,
-                        isMuted = (nextVol == 0 && pb.maxVolume > 0),
+                        registeredDeviceItems = items,
+                        isLastConnectedPairingRemoved = lastRemoved,
+                        interpolatedPositionMs = resolvedPosition,
+                        displayVolume = pb.volume,
+                        isMuted = (pb.volume == 0 && pb.maxVolume > 0),
+                        displayShuffleMode = pb.shuffleMode,
+                        displayRepeatMode = pb.repeatMode,
                         localSessionHistory = historyList
                     )
                 }
@@ -184,8 +248,17 @@ class MainViewModel(
                 updateInterpolationTimer(
                     shouldTick = _uiState.value.role == AppRole.CONTROLLER &&
                         clientState.connectionStatus == ConnectionStatus.CONNECTED &&
-                        pb.isPlaying
+                        pb.state == PlaybackStateDto.STATE_PLAYING
                 )
+
+                if (_uiState.value.role == AppRole.CONTROLLER &&
+                    (clientState.connectionStatus == ConnectionStatus.CONNECTED ||
+                        clientState.connectionStatus == ConnectionStatus.RECONNECTING)
+                ) {
+                    ControllerNotificationService.start(appContext)
+                } else {
+                    ControllerNotificationService.stop(appContext)
+                }
             }
         }
 
@@ -223,11 +296,17 @@ class MainViewModel(
                 } else {
                     FirstLaunchStage.HIDDEN
                 }
-                _uiState.update {
-                    it.copy(
+                _uiState.update { current ->
+                    val (items, lastRemoved) = computeRegisteredDeviceItems(
+                        saved,
+                        current.controllerState
+                    )
+                    current.copy(
                         isInitialized = true,
                         role = saved.role,
                         settings = saved,
+                        registeredDeviceItems = items,
+                        isLastConnectedPairingRemoved = lastRemoved,
                         firstLaunchStage = stage
                     )
                 }
@@ -274,10 +353,9 @@ class MainViewModel(
         interpolationJob = null
         seekDebounceJob?.cancel()
         seekDebounceJob = null
-        volumeDebounceJob?.cancel()
-        volumeDebounceJob = null
 
         container.bleClientManager.disconnectAndReset()
+        ControllerNotificationService.stop(appContext)
         ReceiverService.stop(appContext)
         container.bleServerManager.stopServer()
         container.audioOutputMonitor.stop()
@@ -289,13 +367,19 @@ class MainViewModel(
             AppRole.CONTROLLER -> {
                 container.bleClientManager.refreshBondedDevices()
                 container.bleClientManager.setAutoReconnect(settings.autoConnect)
+                val bleState = container.bleClientManager.state.value
+                val lastMac = settings.lastConnectedMac
+                val isLastBonded = !bleState.canVerifyOsBondState ||
+                    bleState.osBondedAddresses.contains(lastMac.uppercase(Locale.US))
+
                 if (settings.autoConnect &&
-                    settings.lastConnectedMac.isNotBlank() &&
+                    lastMac.isNotBlank() &&
+                    isLastBonded &&
                     health.isBluetoothEnabled &&
                     health.hasConnectPermission
                 ) {
                     container.bleClientManager.connectToDevice(
-                        address = settings.lastConnectedMac,
+                        address = lastMac,
                         displayNameHint = settings.lastConnectedName,
                         requestBondIfUnbonded = false
                     )
@@ -359,17 +443,21 @@ class MainViewModel(
         interpolationJob = viewModelScope.launch {
             while (isActive) {
                 delay(500L)
-                if (!isUserDraggingSeek) {
-                    val current = _uiState.value
-                    val pb = current.controllerState.playbackState
-                    if (!pb.isPlaying) break
-                    val elapsed = (SystemClock.elapsedRealtime() - positionAnchorElapsedMs)
-                        .coerceAtLeast(0L)
-                    val duration = current.controllerState.metadata.durationMs
-                    val rawPos = positionAnchorMs + elapsed
-                    val clamped = if (duration > 0L) rawPos.coerceAtMost(duration) else rawPos
-                    _uiState.update { it.copy(interpolatedPositionMs = clamped) }
+                if (!isActive || isUserDraggingSeek) continue
+                val current = _uiState.value
+                val pb = current.controllerState.playbackState
+                if (current.role != AppRole.CONTROLLER ||
+                    current.controllerState.connectionStatus != ConnectionStatus.CONNECTED ||
+                    pb.state != PlaybackStateDto.STATE_PLAYING
+                ) {
+                    break
                 }
+                val elapsed = (SystemClock.elapsedRealtime() - positionAnchorElapsedMs)
+                    .coerceAtLeast(0L)
+                val duration = current.controllerState.metadata.durationMs
+                val rawPos = positionAnchorMs + elapsed
+                val clamped = if (duration > 0L) rawPos.coerceAtMost(duration) else rawPos
+                _uiState.update { it.copy(interpolatedPositionMs = clamped) }
             }
         }
     }
@@ -393,7 +481,7 @@ class MainViewModel(
         }
     }
 
-    // --- UI Sheets, Paired Device Switcher & Queue Actions ---
+    // --- UI Sheets, Registered Device Switcher & Queue Actions ---
 
     fun setGuideSheetVisible(visible: Boolean) {
         _uiState.update { it.copy(isGuideSheetVisible = visible) }
@@ -413,13 +501,22 @@ class MainViewModel(
         _uiState.update { it.copy(isPairedDevicesDialogVisible = false) }
     }
 
-    fun switchToPairedDevice(device: ScannedBleDevice) {
+    fun connectToRegisteredDevice(item: RegisteredDeviceUiItem) {
         _uiState.update { it.copy(isPairedDevicesDialogVisible = false) }
         container.bleClientManager.connectToDevice(
-            address = device.address,
-            displayNameHint = device.name,
-            requestBondIfUnbonded = false
+            address = item.address,
+            displayNameHint = item.name,
+            requestBondIfUnbonded = item.isPairingRemoved
         )
+    }
+
+    fun removeRegisteredDevice(address: String) {
+        viewModelScope.launch {
+            if (_uiState.value.controllerState.connectedDeviceAddress.equals(address, ignoreCase = true)) {
+                container.bleClientManager.disconnectAndReset(keepMetadataCache = false)
+            }
+            container.settingsRepository.removeRegisteredDevice(address)
+        }
     }
 
     fun openQueueSheet() {
@@ -454,6 +551,9 @@ class MainViewModel(
     }
 
     fun pairAndConnectDevice(address: String, name: String) {
+        viewModelScope.launch {
+            container.settingsRepository.upsertRegisteredDevice(address, name)
+        }
         container.bleClientManager.connectToDevice(
             address = address,
             displayNameHint = name,
@@ -462,7 +562,8 @@ class MainViewModel(
     }
 
     fun reconnectLastDevice() {
-        val settings = _uiState.value.settings
+        val current = _uiState.value
+        val settings = current.settings
         if (settings.lastConnectedMac.isBlank()) {
             setGuideSheetVisible(true)
             return
@@ -470,7 +571,7 @@ class MainViewModel(
         container.bleClientManager.connectToDevice(
             address = settings.lastConnectedMac,
             displayNameHint = settings.lastConnectedName,
-            requestBondIfUnbonded = false
+            requestBondIfUnbonded = current.isLastConnectedPairingRemoved
         )
     }
 
@@ -484,9 +585,14 @@ class MainViewModel(
         }
     }
 
-    // --- Transport, Mute & Volume Actions (Controller) ---
+    // --- Transport, Mute, Shuffle, Repeat & Numeric Volume Actions (Controller) ---
 
     fun onPlayPauseClick() {
+        // Immediately stop local seek interpolation if pausing so seek bar never drifts
+        if (_uiState.value.controllerState.playbackState.isPlaying) {
+            interpolationJob?.cancel()
+            interpolationJob = null
+        }
         container.bleClientManager.sendCommand(BleCommand(cmd = BleCommand.PLAY_PAUSE))
     }
 
@@ -499,15 +605,33 @@ class MainViewModel(
     }
 
     fun onRefreshAllClick() {
-        container.bleClientManager.sendCommand(BleCommand(cmd = BleCommand.REFRESH_ALL))
+        container.bleClientManager.forceReconnectAndSync()
+    }
+
+    fun onToggleShuffleClick() {
+        val nextMode = if (_uiState.value.displayShuffleMode == PlaybackStateDto.SHUFFLE_ON) {
+            PlaybackStateDto.SHUFFLE_OFF
+        } else {
+            PlaybackStateDto.SHUFFLE_ON
+        }
+        _uiState.update { it.copy(displayShuffleMode = nextMode) }
+        container.bleClientManager.sendCommand(
+            BleCommand(cmd = BleCommand.SHUFFLE_TOGGLE, mode = nextMode)
+        )
+    }
+
+    fun onCycleRepeatClick() {
+        val nextMode = PlaybackStateDto.nextRepeatMode(_uiState.value.displayRepeatMode)
+        _uiState.update { it.copy(displayRepeatMode = nextMode) }
+        container.bleClientManager.sendCommand(
+            BleCommand(cmd = BleCommand.REPEAT_CYCLE, mode = nextMode)
+        )
     }
 
     /**
      * Toggles volume between 0 (mute) and the volume prior to muting.
      */
     fun onMuteToggleClick() {
-        volumeDebounceJob?.cancel()
-        isUserDraggingVolume = false
         val maxVol = _uiState.value.controllerState.playbackState.maxVolume.coerceAtLeast(1)
         val currentVol = _uiState.value.displayVolume
 
@@ -572,33 +696,6 @@ class MainViewModel(
         container.bleClientManager.sendCommand(BleCommand(cmd = BleCommand.VOL_UP))
     }
 
-    fun onVolumeSliderChange(newVolume: Int) {
-        isUserDraggingVolume = true
-        val maxVol = _uiState.value.controllerState.playbackState.maxVolume.coerceAtLeast(1)
-        val clamped = newVolume.coerceIn(0, maxVol)
-        if (clamped > 0) {
-            preMuteVolume = clamped
-        }
-        _uiState.update { it.copy(displayVolume = clamped, isMuted = (clamped == 0)) }
-
-        volumeDebounceJob?.cancel()
-        volumeDebounceJob = viewModelScope.launch {
-            delay(180L)
-            container.bleClientManager.sendCommand(
-                BleCommand(cmd = BleCommand.VOL_SET, value = clamped)
-            )
-        }
-    }
-
-    fun onVolumeSliderFinished() {
-        val target = _uiState.value.displayVolume
-        volumeDebounceJob?.cancel()
-        isUserDraggingVolume = false
-        container.bleClientManager.sendCommand(
-            BleCommand(cmd = BleCommand.VOL_SET, value = target)
-        )
-    }
-
     // --- Receiver Actions ---
 
     fun setReceiverServiceEnabled(enabled: Boolean) {
@@ -620,10 +717,13 @@ class MainViewModel(
         }
     }
 
+    fun setPairingMode(enabled: Boolean) {
+        container.bleServerManager.setPairingMode(enabled)
+    }
+
     override fun onCleared() {
         interpolationJob?.cancel()
         seekDebounceJob?.cancel()
-        volumeDebounceJob?.cancel()
         container.bleClientManager.stopScan()
         if (_uiState.value.role == AppRole.CONTROLLER) {
             container.bleClientManager.disconnectAndReset()

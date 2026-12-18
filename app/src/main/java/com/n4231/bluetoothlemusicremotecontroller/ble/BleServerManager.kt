@@ -32,6 +32,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,6 +53,8 @@ data class ConnectedControllerInfo(
 data class ReceiverBleState(
     val isRunning: Boolean = false,
     val isAdvertising: Boolean = false,
+    val isPairingMode: Boolean = false,
+    val pairingRemainingSeconds: Int = 0,
     val peripheralSupport: PeripheralSupportStatus = PeripheralSupportStatus.SUPPORTED,
     val localBluetoothName: String = "",
     val connectedControllers: List<ConnectedControllerInfo> = emptyList(),
@@ -101,8 +104,49 @@ class BleServerManager(
     private val queueSeqCounter = AtomicInteger(1)
     private var activeArtworkTransferJob: Job? = null
     private var activeQueueTransferJob: Job? = null
+    private var pairingModeTimerJob: Job? = null
+    private var metadataDebounceJob: Job? = null
+    private var playbackDebounceJob: Job? = null
+    private var audioOutputDebounceJob: Job? = null
 
     var onCommandReceived: ((BleCommand) -> Unit)? = null
+
+    fun setPairingMode(enabled: Boolean) {
+        pairingModeTimerJob?.cancel()
+        pairingModeTimerJob = null
+
+        if (!enabled) {
+            _state.update { it.copy(isPairingMode = false, pairingRemainingSeconds = 0) }
+            if (_state.value.isRunning) {
+                startAdvertisingInternal()
+            }
+            return
+        }
+
+        if (!_state.value.isRunning) {
+            if (!startServer()) return
+        }
+
+        _state.update {
+            it.copy(
+                isPairingMode = true,
+                pairingRemainingSeconds = BleConstants.PAIRING_MODE_DURATION_SEC
+            )
+        }
+        startAdvertisingInternal()
+
+        pairingModeTimerJob = scope.launch {
+            var remaining = BleConstants.PAIRING_MODE_DURATION_SEC
+            while (isActive && remaining > 0) {
+                delay(1000L)
+                remaining--
+                _state.update { it.copy(pairingRemainingSeconds = remaining) }
+            }
+            if (isActive) {
+                setPairingMode(false)
+            }
+        }
+    }
 
     @SuppressLint("MissingPermission")
     fun startServer(): Boolean {
@@ -228,23 +272,36 @@ class BleServerManager(
         stopAdvertisingInternal()
         advertiser = leAdvertiser
 
+        val pairingEnabled = _state.value.isPairingMode
         val settings = AdvertiseSettings.Builder()
-            .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
+            .setAdvertiseMode(
+                if (pairingEnabled) {
+                    AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY
+                } else {
+                    AdvertiseSettings.ADVERTISE_MODE_BALANCED
+                }
+            )
             .setConnectable(true)
             .setTimeout(0)
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .build()
 
-        // Put 128-bit Service UUID in primary packet and device name in Scan Response
-        // to avoid exceeding the 31-byte legacy BLE advertising packet limit!
+        // Primary packet: 3B flags + 18B Service UUID + 5B Manufacturer pairing flag = 26B (<= 31B)
+        // Scan response includes device name ONLY while Pairing Mode is ON!
+        val pairingByte = if (pairingEnabled) {
+            BleConstants.PAIRING_MODE_ON_BYTE
+        } else {
+            BleConstants.PAIRING_MODE_OFF_BYTE
+        }
         val advertiseData = AdvertiseData.Builder()
             .setIncludeDeviceName(false)
             .setIncludeTxPowerLevel(false)
             .addServiceUuid(ParcelUuid(BleConstants.SERVICE_UUID))
+            .addManufacturerData(BleConstants.MANUFACTURER_ID, byteArrayOf(pairingByte))
             .build()
 
         val scanResponse = AdvertiseData.Builder()
-            .setIncludeDeviceName(true)
+            .setIncludeDeviceName(pairingEnabled)
             .build()
 
         val callback = object : AdvertiseCallback() {
@@ -300,6 +357,14 @@ class BleServerManager(
         activeArtworkTransferJob = null
         activeQueueTransferJob?.cancel()
         activeQueueTransferJob = null
+        pairingModeTimerJob?.cancel()
+        pairingModeTimerJob = null
+        metadataDebounceJob?.cancel()
+        metadataDebounceJob = null
+        playbackDebounceJob?.cancel()
+        playbackDebounceJob = null
+        audioOutputDebounceJob?.cancel()
+        audioOutputDebounceJob = null
         operationQueue.clearAll()
 
         stopAdvertisingInternal()
@@ -329,6 +394,8 @@ class BleServerManager(
             it.copy(
                 isRunning = false,
                 isAdvertising = false,
+                isPairingMode = false,
+                pairingRemainingSeconds = 0,
                 connectedControllers = emptyList(),
                 peripheralSupport = BlePermissionHelper.checkPeripheralSupport(context)
             )
@@ -339,8 +406,17 @@ class BleServerManager(
         val trackChanged = metadata.trackId != latestMetadata.trackId
         latestMetadata = metadata
 
+        if (trackChanged) {
+            activeArtworkTransferJob?.cancel()
+            operationQueue.cancelPendingLowPriority()
+        }
+
+        // Notify latest metadata immediately (coalesced over 60ms burst)
+        scheduleCoalescedMetadataBroadcast()
+
         if (artworkBitmap != null && metadata.hasArtwork && metadata.trackId.isNotBlank()) {
             if (trackChanged || latestArtworkTrackId != metadata.trackId || latestEncodedArtwork.isEmpty()) {
+                val targetTrackId = metadata.trackId
                 scope.launch {
                     val encoded = try {
                         ArtworkCodec.encodeBitmap(artworkBitmap)
@@ -348,51 +424,67 @@ class BleServerManager(
                         Log.w(TAG, "Failed encoding artwork bitmap", e)
                         ByteArray(0)
                     }
-                    latestEncodedArtwork = encoded
-                    latestArtworkTrackId = metadata.trackId
-                    broadcastMetadata()
-                    if (encoded.isNotEmpty()) {
-                        streamArtworkToSubscribers(metadata.trackId, encoded)
+                    if (latestMetadata.trackId == targetTrackId) {
+                        latestEncodedArtwork = encoded
+                        latestArtworkTrackId = targetTrackId
+                        if (encoded.isNotEmpty()) {
+                            streamArtworkToSubscribers(targetTrackId, encoded)
+                        }
                     }
                 }
-                return
             }
         } else {
-            if (trackChanged) {
-                activeArtworkTransferJob?.cancel()
-                operationQueue.cancelPendingLowPriority()
-            }
             latestEncodedArtwork = ByteArray(0)
             latestArtworkTrackId = metadata.trackId
         }
-
-        broadcastMetadata()
     }
 
     fun updatePlaybackState(playbackState: PlaybackStateDto) {
         latestPlaybackState = playbackState
-        broadcastPlaybackState()
+        scheduleCoalescedPlaybackBroadcast()
     }
 
     fun updateAudioOutput(audioOutput: AudioOutputInfo) {
         latestAudioOutput = audioOutput
-        broadcastAudioOutput()
+        audioOutputDebounceJob?.cancel()
+        audioOutputDebounceJob = scope.launch {
+            delay(60L)
+            broadcastAudioOutput()
+        }
     }
 
+    /**
+     * Caches latest queue snapshot on the server without flooding BLE notifications on every
+     * play/pause or track skip. Queue is streamed on demand when Controller sends REQUEST_QUEUE.
+     */
     fun updatePlaybackQueue(queue: PlaybackQueueDto) {
         latestPlaybackQueue = queue
-        broadcastPlaybackQueue()
     }
 
     fun broadcastAllSnapshots() {
         broadcastMetadata()
         broadcastPlaybackState()
         broadcastAudioOutput()
-        broadcastPlaybackQueue()
         val artBytes = latestEncodedArtwork
         val artTrack = latestArtworkTrackId
         if (artBytes.isNotEmpty() && artTrack.isNotBlank()) {
             streamArtworkToSubscribers(artTrack, artBytes)
+        }
+    }
+
+    private fun scheduleCoalescedMetadataBroadcast() {
+        metadataDebounceJob?.cancel()
+        metadataDebounceJob = scope.launch {
+            delay(60L)
+            broadcastMetadata()
+        }
+    }
+
+    private fun scheduleCoalescedPlaybackBroadcast() {
+        playbackDebounceJob?.cancel()
+        playbackDebounceJob = scope.launch {
+            delay(60L)
+            broadcastPlaybackState()
         }
     }
 
@@ -403,8 +495,10 @@ class BleServerManager(
     }
 
     private fun broadcastPlaybackState() {
-        val bytes = BleConstants.json.encodeToString(latestPlaybackState).toByteArray(Charsets.UTF_8)
         notifySubscribersHighPriority(BleConstants.CHAR_PLAYBACK_STATE_UUID) { mtu ->
+            val bytes = BleConstants.json
+                .encodeToString(PlaybackStateDto.serializer(), latestPlaybackState)
+                .toByteArray(Charsets.UTF_8)
             val maxLen = (mtu - 3).coerceAtLeast(20)
             if (bytes.size <= maxLen) bytes else bytes.copyOf(maxLen)
         }
@@ -436,7 +530,10 @@ class BleServerManager(
                 val packets = QueuePacketCodec.split(seqId, jsonBytes, mtu)
                 for ((idx, packet) in packets.withIndex()) {
                     if (!isActive || !connectedDevices.containsKey(device.address)) break
-                    operationQueue.enqueueHighPriority("queueChunk($idx/${packets.size})") {
+                    operationQueue.enqueueLowPriority(
+                        description = "queueChunk($idx/${packets.size})",
+                        timeoutMs = 800L
+                    ) {
                         sendNotificationInternal(
                             device = device,
                             characteristicUuid = BleConstants.CHAR_PLAYBACK_QUEUE_UUID,
@@ -460,6 +557,8 @@ class BleServerManager(
         val seqId = artworkSeqCounter.getAndIncrement() and 0xFFFF
 
         activeArtworkTransferJob = scope.launch {
+            // Let Metadata & PlaybackState notifications settle cleanly before streaming artwork chunks
+            delay(250L)
             for (device in targets) {
                 if (!isActive || latestMetadata.trackId != trackId) break
                 val mtu = deviceMtus[device.address] ?: BleConstants.BASELINE_MTU_FOR_240
@@ -469,7 +568,8 @@ class BleServerManager(
                     if (!connectedDevices.containsKey(device.address)) break
 
                     val sent = operationQueue.enqueueLowPriority(
-                        description = "artworkChunk($idx/${chunks.size})"
+                        description = "artworkChunk($idx/${chunks.size})",
+                        timeoutMs = 800L
                     ) {
                         sendNotificationInternal(
                             device = device,
@@ -496,8 +596,12 @@ class BleServerManager(
 
         for (device in targets) {
             val mtu = deviceMtus[device.address] ?: BleConstants.DEFAULT_MTU
-            val payload = payloadBuilder(mtu)
-            operationQueue.launchHighPriority("notify:${characteristicUuid.toString().take(8)}") {
+            operationQueue.launchHighPriority(
+                description = "notify:${characteristicUuid.toString().take(8)}",
+                timeoutMs = 800L
+            ) {
+                // Build payload right at dispatch time so the freshest state is always sent!
+                val payload = payloadBuilder(mtu)
                 sendNotificationInternal(device, characteristicUuid, payload)
             }
         }
@@ -663,6 +767,23 @@ class BleServerManager(
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
+                val isBonded = if (BlePermissionHelper.hasConnectPermission(context)) {
+                    try {
+                        device.bondState == BluetoothDevice.BOND_BONDED
+                    } catch (_: SecurityException) {
+                        false
+                    }
+                } else {
+                    false
+                }
+                if (!_state.value.isPairingMode && !isBonded) {
+                    // Reject unbonded unknown controllers when Pairing Mode is OFF
+                    try {
+                        gattServer?.cancelConnection(device)
+                    } catch (_: Exception) {
+                    }
+                    return
+                }
                 connectedDevices[device.address] = device
                 deviceMtus.putIfAbsent(device.address, BleConstants.DEFAULT_MTU)
                 subscribedCharacteristics.putIfAbsent(

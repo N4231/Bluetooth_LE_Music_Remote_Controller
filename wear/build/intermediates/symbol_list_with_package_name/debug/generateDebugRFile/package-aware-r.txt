@@ -1,0 +1,3 @@
+com.n4231.bluetoothlemusicremotecontroller.wear
+drawable ic_wear_remote
+string wear_app_name

@@ -23,6 +23,8 @@ data class HistoryTrackItemDto(
 data class PlaybackQueueDto(
     val appName: String = "",
     val queueTitle: String = "",
+    val totalQueueSize: Int = 0,
+    val windowStartIndex: Int = 0,
     val queueItems: List<QueueTrackItemDto> = emptyList(),
     val historyItems: List<HistoryTrackItemDto> = emptyList()
 )

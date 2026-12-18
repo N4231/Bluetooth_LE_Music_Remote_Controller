@@ -24,4 +24,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "Bluetooth LE Music Remote Controller"
 include(":app")
+include(":wear")
  

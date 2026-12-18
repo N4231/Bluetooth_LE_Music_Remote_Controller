@@ -7,7 +7,8 @@ data class BleCommand(
     val cmd: String,
     val value: Int? = null,
     val positionMs: Long? = null,
-    val queueId: Long? = null
+    val queueId: Long? = null,
+    val mode: String? = null
 ) {
     companion object {
         const val PLAY_PAUSE = "play_pause"
@@ -19,6 +20,8 @@ data class BleCommand(
         const val VOL_DOWN = "vol_down"
         const val VOL_SET = "vol_set"
         const val SEEK_TO = "seek_to"
+        const val SHUFFLE_TOGGLE = "shuffle_toggle"
+        const val REPEAT_CYCLE = "repeat_cycle"
         const val SKIP_TO_QUEUE_ITEM = "skip_to_queue_item"
         const val REQUEST_QUEUE = "request_queue"
         const val REFRESH_ALL = "refresh_all"

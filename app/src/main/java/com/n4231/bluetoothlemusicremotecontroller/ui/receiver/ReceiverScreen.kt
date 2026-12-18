@@ -55,14 +55,17 @@ import com.n4231.bluetoothlemusicremotecontroller.ui.MainUiState
 import com.n4231.bluetoothlemusicremotecontroller.ui.controller.components.AudioOutputCard
 
 /**
- * Receiver Dashboard Screen (Spec Section 4.4):
- * Displays service & advertiser status, connected remote controllers, detected local MediaSession
- * track mini-card, local audio output & headphone battery, and one-tap permission health checklist.
+ * Receiver Dashboard Screen:
+ * - Standby toggle + 1-minute auto-off Pairing Mode toggle
+ * - Connected remote controllers & auto-start on boot toggle
+ * - Detected active media session mini-card & audio output status
+ * - Permission health checklist
  */
 @Composable
 fun ReceiverScreen(
     uiState: MainUiState,
     onToggleReceiverService: (Boolean) -> Unit,
+    onTogglePairingMode: (Boolean) -> Unit,
     onToggleAutoStartOnBoot: (Boolean) -> Unit,
     onSwitchToControllerRole: () -> Unit,
     onRequestEnableBluetooth: () -> Unit,
@@ -83,7 +86,6 @@ fun ReceiverScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Failsafe card when device hardware does not support BLE Peripheral mode (Spec Section 9 #7)
         if (isUnsupported) {
             ElevatedCard(
                 colors = CardDefaults.elevatedCardColors(
@@ -100,14 +102,14 @@ fun ReceiverScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "この端末は受信側（Peripheral）モード非対応です",
+                            text = "この端末は受信モードに対応していません",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "端末の Bluetooth チップセットが BLE アドバタイズに対応していないため、受信サーバーを起動できません。この端末はリモコン（操作側）専用としてご利用いただけます。",
+                        text = "端末の Bluetooth ハードウェアが受信側としての待機機能に対応していないため、リモコン側専用端末としてご利用いただけます。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
@@ -119,7 +121,7 @@ fun ReceiverScreen(
             }
         }
 
-        // 1. Service Operational Status Card
+        // 1. Standby & Pairing Mode Status Card
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -129,15 +131,15 @@ fun ReceiverScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "受信待機サービス",
+                            text = "受信待機",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
                         val statusSub = when {
-                            isUnsupported -> "BLE Peripheral 非対応"
+                            isUnsupported -> "受信モード非対応"
                             uiState.isReceiverServiceRunning && server.isAdvertising ->
-                                "常駐稼働中 • BLE アドバタイズ発信中"
+                                "バックグラウンドで接続待機中"
                             uiState.isReceiverServiceRunning ->
-                                "常駐サービス起動中（権限または Bluetooth を確認）"
+                                "待機準備中（権限または Bluetooth を確認してください）"
                             else -> "待機停止中"
                         }
                         Text(
@@ -157,10 +159,44 @@ fun ReceiverScreen(
                     )
                 }
 
+                HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
+
+                // Pairing Mode Toggle (Auto-OFF after 1 minute)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "ペアリングモード",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = if (server.isPairingMode) {
+                                "新しいリモコンから検索可能（残り ${server.pairingRemainingSeconds}秒で自動OFF）"
+                            } else {
+                                "新しい端末を登録するときだけONにしてください（1分で自動OFF）"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (server.isPairingMode) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+                    Switch(
+                        checked = server.isPairingMode,
+                        onCheckedChange = onTogglePairingMode,
+                        enabled = !isUnsupported && uiState.isReceiverServiceRunning
+                    )
+                }
+
                 if (server.localBluetoothName.isNotBlank()) {
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "この端末の Bluetooth 表示名: ${server.localBluetoothName}",
+                        text = "この端末の表示名: ${server.localBluetoothName}",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -177,7 +213,6 @@ fun ReceiverScreen(
 
                 HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
 
-                // Connected remote controllers list
                 Text(
                     text = "接続中のリモコン端末 (${server.connectedControllers.size}台)",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
@@ -185,7 +220,7 @@ fun ReceiverScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 if (server.connectedControllers.isEmpty()) {
                     Text(
-                        text = "現在接続中のリモコンはありません。カバンに入れる前にリモコン側からペアリング・接続してください。",
+                        text = "現在接続中のリモコンはありません。初めて接続する場合は上の「ペアリングモード」をONにして、リモコン側からスキャンしてください。",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -210,7 +245,7 @@ fun ReceiverScreen(
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
                                 )
                                 Text(
-                                    text = "${peer.address} • MTU ${peer.mtu}",
+                                    text = peer.address,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -232,7 +267,7 @@ fun ReceiverScreen(
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            text = "BOOT_COMPLETED 受信時にバックグラウンドサービスを復帰",
+                            text = "再起動後にバックグラウンドで待機を自動再開します",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -246,7 +281,7 @@ fun ReceiverScreen(
             }
         }
 
-        // 2. Currently Playing Track Mini-Card (MediaController monitor)
+        // 2. Currently Playing Track Mini-Card
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -328,28 +363,26 @@ fun ReceiverScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        val artistText = media.metadata.artist.ifBlank {
+                            if (media.metadata.title.isBlank()) {
+                                "音楽を再生すると曲情報がここに表示されます"
+                            } else {
+                                "不明なアーティスト"
+                            }
+                        }
                         Text(
-                            text = media.metadata.artist.ifBlank {
-                                media.activePackageName.ifBlank { "Spotify / Apple Music / ローカルプレイヤー等" }
-                            },
+                            text = artistText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (media.activePackageName.isNotBlank() && media.metadata.artist.isNotBlank()) {
-                            Text(
-                                text = media.activePackageName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
                     }
                 }
             }
         }
 
-        // 3. Current Audio Output & Headphone Battery Status
+        // 3. Current Audio Output & Battery Status
         Column(modifier = Modifier.fillMaxWidth()) {
             Text(
                 text = "この端末のオーディオ出力経路",
@@ -369,7 +402,7 @@ fun ReceiverScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "必須権限・カバン内常駐チェックリスト",
+                    text = "必須権限・バックグラウンド動作チェック",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                 )
 
@@ -384,8 +417,8 @@ fun ReceiverScreen(
 
                 PermissionChecklistRow(
                     icon = Icons.Default.Security,
-                    title = "BLE 通信・通知権限",
-                    subtitle = if (health.hasRuntimePermissions) "すべて許可済み" else "アドバタイズ・常駐通知に必要です",
+                    title = "Bluetooth 通信・通知権限",
+                    subtitle = if (health.hasRuntimePermissions) "すべて許可済み" else "接続待機と通知の表示に必要です",
                     isHealthy = health.hasRuntimePermissions,
                     actionLabel = "許可する",
                     onActionClick = onRequestRuntimePermissions
@@ -395,7 +428,7 @@ fun ReceiverScreen(
                     icon = Icons.Default.NotificationsActive,
                     title = "通知へのアクセス（曲情報・操作に必須）",
                     subtitle = if (health.isNotificationListenerEnabled) {
-                        "MediaSession 連携が有効です"
+                        "メディアセッション連携が有効です"
                     } else {
                         "外部音楽アプリの曲名取得・再生操作に必要です"
                     },
@@ -406,11 +439,11 @@ fun ReceiverScreen(
 
                 PermissionChecklistRow(
                     icon = Icons.Default.BatteryChargingFull,
-                    title = "省電力（Doze）最適化の除外",
+                    title = "省電力最適化の除外",
                     subtitle = if (health.isIgnoringBatteryOptimizations) {
                         "除外済み（カバン内スリープ耐性OK）"
                     } else {
-                        "Galaxy 等のバックグラウンド強制終了を防止します"
+                        "バックグラウンドでの自動終了を防止します"
                     },
                     isHealthy = health.isIgnoringBatteryOptimizations,
                     actionLabel = "除外する",

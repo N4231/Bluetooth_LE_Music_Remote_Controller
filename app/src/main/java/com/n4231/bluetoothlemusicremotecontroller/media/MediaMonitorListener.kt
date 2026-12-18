@@ -16,6 +16,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.service.notification.NotificationListenerService
+import android.support.v4.media.session.MediaControllerCompat
+import android.support.v4.media.session.MediaSessionCompat
+import android.support.v4.media.session.PlaybackStateCompat
 import android.util.Log
 import android.view.KeyEvent
 import androidx.core.content.ContextCompat
@@ -46,15 +49,16 @@ data class LocalMediaSnapshot(
 
 /**
  * Tracks active external media sessions (Spotify, YouTube Music, Apple Music, local players, etc.)
- * via NotificationListenerService + MediaSessionManager, extracts metadata, artwork, and playback queue,
- * and executes transport/volume/queue commands.
+ * via NotificationListenerService + MediaSessionManager + MediaControllerCompat,
+ * extracts metadata, artwork, shuffle/repeat mode, and playback queue,
+ * and executes transport/volume/shuffle/repeat/queue commands.
  */
 class MediaMonitorListener : NotificationListenerService() {
 
     companion object {
         private const val TAG = "MediaMonitorListener"
         private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
-        private const val MAX_QUEUE_WINDOW = 30
+        private const val MAX_QUEUE_WINDOW = 60
         private const val MAX_HISTORY_ITEMS = 15
 
         private val _mediaSnapshot = MutableStateFlow(LocalMediaSnapshot())
@@ -83,11 +87,12 @@ class MediaMonitorListener : NotificationListenerService() {
                 try {
                     val msm = context.getSystemService(MEDIA_SESSION_SERVICE) as? MediaSessionManager
                     val component = ComponentName(context, MediaMonitorListener::class.java)
-                    val controller = selectBestController(msm?.getActiveSessions(component))
+                    val controller = selectBestController(msm?.getActiveSessions(component), context.packageName)
                     if (controller != null) {
                         val (meta, art) = extractMetadata(controller.metadata)
                         recordTrackHistory(meta)
-                        val pb = extractPlaybackState(controller.playbackState, vol, maxVol)
+                        val (shuffle, repeat) = resolveShuffleAndRepeat(null, controller.playbackState)
+                        val pb = extractPlaybackState(controller.playbackState, vol, maxVol, shuffle, repeat)
                         val queueDto = extractQueueDto(context, controller, meta)
                         _mediaSnapshot.update {
                             it.copy(
@@ -119,6 +124,7 @@ class MediaMonitorListener : NotificationListenerService() {
         fun executeCommand(context: Context, command: BleCommand) {
             val audioManager = context.getSystemService(AUDIO_SERVICE) as? AudioManager
             val controller = resolveCurrentController(context)
+            val compat = activeInstance?.activeCompatController
 
             when (command.cmd) {
                 BleCommand.PLAY_PAUSE -> {
@@ -134,6 +140,7 @@ class MediaMonitorListener : NotificationListenerService() {
                     } else {
                         dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
                     }
+                    activeInstance?.scheduleDelayedPlaybackRefresh()
                 }
                 BleCommand.PLAY -> {
                     if (controller != null) {
@@ -141,6 +148,7 @@ class MediaMonitorListener : NotificationListenerService() {
                     } else {
                         dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PLAY)
                     }
+                    activeInstance?.scheduleDelayedPlaybackRefresh()
                 }
                 BleCommand.PAUSE -> {
                     if (controller != null) {
@@ -148,6 +156,7 @@ class MediaMonitorListener : NotificationListenerService() {
                     } else {
                         dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PAUSE)
                     }
+                    activeInstance?.scheduleDelayedPlaybackRefresh()
                 }
                 BleCommand.NEXT -> {
                     if (controller != null) {
@@ -155,6 +164,7 @@ class MediaMonitorListener : NotificationListenerService() {
                     } else {
                         dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_NEXT)
                     }
+                    activeInstance?.scheduleDelayedFullRefresh()
                 }
                 BleCommand.PREV -> {
                     if (controller != null) {
@@ -162,11 +172,18 @@ class MediaMonitorListener : NotificationListenerService() {
                     } else {
                         dispatchMediaKey(audioManager, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
                     }
+                    activeInstance?.scheduleDelayedFullRefresh()
                 }
                 BleCommand.SEEK_TO -> {
                     val pos = command.positionMs ?: return
                     controller?.transportControls?.seekTo(pos.coerceAtLeast(0L))
                     activeInstance?.publishCurrentPlaybackState()
+                }
+                BleCommand.SHUFFLE_TOGGLE -> {
+                    executeShuffleToggle(controller, compat, command.mode)
+                }
+                BleCommand.REPEAT_CYCLE -> {
+                    executeRepeatCycle(controller, compat, command.mode)
                 }
                 BleCommand.SKIP_TO_QUEUE_ITEM -> {
                     val queueId = command.queueId ?: return
@@ -212,6 +229,170 @@ class MediaMonitorListener : NotificationListenerService() {
                     refreshSessionSnapshot(context)
                     onRefreshAllRequested?.invoke()
                 }
+            }
+        }
+
+        private fun executeShuffleToggle(
+            controller: MediaController?,
+            compat: MediaControllerCompat?,
+            requestedMode: String?
+        ) {
+            val currentShuffle = _mediaSnapshot.value.playbackState.shuffleMode
+            val targetMode = requestedMode ?: if (currentShuffle == PlaybackStateDto.SHUFFLE_ON) {
+                PlaybackStateDto.SHUFFLE_OFF
+            } else {
+                PlaybackStateDto.SHUFFLE_ON
+            }
+            val compatMode = if (targetMode == PlaybackStateDto.SHUFFLE_ON) {
+                PlaybackStateCompat.SHUFFLE_MODE_ALL
+            } else {
+                PlaybackStateCompat.SHUFFLE_MODE_NONE
+            }
+
+            var handled = false
+            // 1. Standard AndroidX MediaSessionCompat / Media3 setShuffleMode
+            if (compat != null && compat.isSessionReady) {
+                try {
+                    compat.transportControls.setShuffleMode(compatMode)
+                    handled = true
+                } catch (e: Exception) {
+                    Log.w(TAG, "MediaControllerCompat.setShuffleMode failed", e)
+                }
+            }
+
+            // 2. Fallback for apps exposing Shuffle via PlaybackState.CustomAction (e.g. Spotify)
+            if (controller != null) {
+                val customAction = findCustomAction(controller.playbackState, "shuffle")
+                if (customAction != null && (!handled || compat?.shuffleMode == PlaybackStateCompat.SHUFFLE_MODE_INVALID)) {
+                    try {
+                        controller.transportControls.sendCustomAction(customAction, customAction.extras)
+                        handled = true
+                    } catch (e: Exception) {
+                        Log.w(TAG, "sendCustomAction(shuffle) failed", e)
+                    }
+                }
+            }
+
+            if (handled) {
+                activeInstance?.scheduleDelayedPlaybackRefresh()
+            }
+        }
+
+        private fun executeRepeatCycle(
+            controller: MediaController?,
+            compat: MediaControllerCompat?,
+            requestedMode: String?
+        ) {
+            val currentRepeat = _mediaSnapshot.value.playbackState.repeatMode
+            val targetMode = requestedMode ?: PlaybackStateDto.nextRepeatMode(currentRepeat)
+            val compatMode = when (targetMode) {
+                PlaybackStateDto.REPEAT_ALL -> PlaybackStateCompat.REPEAT_MODE_ALL
+                PlaybackStateDto.REPEAT_ONE -> PlaybackStateCompat.REPEAT_MODE_ONE
+                else -> PlaybackStateCompat.REPEAT_MODE_NONE
+            }
+
+            var handled = false
+            // 1. Standard AndroidX MediaSessionCompat / Media3 setRepeatMode
+            if (compat != null && compat.isSessionReady) {
+                try {
+                    compat.transportControls.setRepeatMode(compatMode)
+                    handled = true
+                } catch (e: Exception) {
+                    Log.w(TAG, "MediaControllerCompat.setRepeatMode failed", e)
+                }
+            }
+
+            // 2. Fallback for apps exposing Repeat via PlaybackState.CustomAction
+            if (controller != null) {
+                val customAction = findCustomAction(controller.playbackState, "repeat")
+                if (customAction != null && (!handled || compat?.repeatMode == PlaybackStateCompat.REPEAT_MODE_INVALID)) {
+                    try {
+                        controller.transportControls.sendCustomAction(customAction, customAction.extras)
+                        handled = true
+                    } catch (e: Exception) {
+                        Log.w(TAG, "sendCustomAction(repeat) failed", e)
+                    }
+                }
+            }
+
+            if (handled) {
+                activeInstance?.scheduleDelayedPlaybackRefresh()
+            }
+        }
+
+        private fun findCustomAction(
+            pb: PlaybackState?,
+            keyword: String
+        ): PlaybackState.CustomAction? {
+            val actions = pb?.customActions ?: return null
+            return actions.firstOrNull { ca ->
+                ca.action.contains(keyword, ignoreCase = true) ||
+                    ca.name.toString().contains(keyword, ignoreCase = true)
+            }
+        }
+
+        private fun resolveShuffleAndRepeat(
+            compat: MediaControllerCompat?,
+            pb: PlaybackState?
+        ): Pair<String, String> {
+            // Shuffle resolution
+            val compatShuffle = if (compat != null && compat.isSessionReady) {
+                try {
+                    compat.shuffleMode
+                } catch (_: Exception) {
+                    PlaybackStateCompat.SHUFFLE_MODE_INVALID
+                }
+            } else {
+                PlaybackStateCompat.SHUFFLE_MODE_INVALID
+            }
+
+            val shuffleStr = when (compatShuffle) {
+                PlaybackStateCompat.SHUFFLE_MODE_ALL,
+                PlaybackStateCompat.SHUFFLE_MODE_GROUP -> PlaybackStateDto.SHUFFLE_ON
+                PlaybackStateCompat.SHUFFLE_MODE_NONE -> PlaybackStateDto.SHUFFLE_OFF
+                else -> inferShuffleFromCustomActions(pb)
+            }
+
+            // Repeat resolution
+            val compatRepeat = if (compat != null && compat.isSessionReady) {
+                try {
+                    compat.repeatMode
+                } catch (_: Exception) {
+                    PlaybackStateCompat.REPEAT_MODE_INVALID
+                }
+            } else {
+                PlaybackStateCompat.REPEAT_MODE_INVALID
+            }
+
+            val repeatStr = when (compatRepeat) {
+                PlaybackStateCompat.REPEAT_MODE_ONE -> PlaybackStateDto.REPEAT_ONE
+                PlaybackStateCompat.REPEAT_MODE_ALL,
+                PlaybackStateCompat.REPEAT_MODE_GROUP -> PlaybackStateDto.REPEAT_ALL
+                PlaybackStateCompat.REPEAT_MODE_NONE -> PlaybackStateDto.REPEAT_OFF
+                else -> inferRepeatFromCustomActions(pb)
+            }
+
+            return shuffleStr to repeatStr
+        }
+
+        private fun inferShuffleFromCustomActions(pb: PlaybackState?): String {
+            val action = findCustomAction(pb, "shuffle") ?: return PlaybackStateDto.SHUFFLE_OFF
+            val key = "${action.action} ${action.name}".lowercase(Locale.US)
+            // E.g. "TURN_SHUFFLE_OFF" or "DISABLE_SHUFFLE" means shuffle is currently ON
+            return if (key.contains("off") || key.contains("disable") || key.contains("active")) {
+                PlaybackStateDto.SHUFFLE_ON
+            } else {
+                PlaybackStateDto.SHUFFLE_OFF
+            }
+        }
+
+        private fun inferRepeatFromCustomActions(pb: PlaybackState?): String {
+            val action = findCustomAction(pb, "repeat") ?: return PlaybackStateDto.REPEAT_OFF
+            val key = "${action.action} ${action.name}".lowercase(Locale.US)
+            return when {
+                key.contains("repeat_off") || key.contains("turn_repeat_off") -> PlaybackStateDto.REPEAT_ONE
+                key.contains("repeat_one") || key.contains("repeat_track") -> PlaybackStateDto.REPEAT_ALL
+                else -> PlaybackStateDto.REPEAT_OFF
             }
         }
 
@@ -289,7 +470,7 @@ class MediaMonitorListener : NotificationListenerService() {
             }
 
             val startIdx = if (activeIndex >= 0) {
-                (activeIndex - 3).coerceAtLeast(0)
+                (activeIndex - 5).coerceAtLeast(0)
             } else {
                 0
             }
@@ -310,6 +491,8 @@ class MediaMonitorListener : NotificationListenerService() {
             return PlaybackQueueDto(
                 appName = appName,
                 queueTitle = queueTitle,
+                totalQueueSize = rawQueue.size,
+                windowStartIndex = startIdx,
                 queueItems = windowed,
                 historyItems = history
             )
@@ -321,7 +504,7 @@ class MediaMonitorListener : NotificationListenerService() {
             return try {
                 val msm = context.getSystemService(MEDIA_SESSION_SERVICE) as? MediaSessionManager
                 val component = ComponentName(context, MediaMonitorListener::class.java)
-                selectBestController(msm?.getActiveSessions(component))
+                selectBestController(msm?.getActiveSessions(component), context.packageName)
             } catch (_: Exception) {
                 null
             }
@@ -358,12 +541,20 @@ class MediaMonitorListener : NotificationListenerService() {
             )
         }
 
-        private fun selectBestController(controllers: List<MediaController>?): MediaController? {
+        private fun selectBestController(
+            controllers: List<MediaController>?,
+            selfPackageName: String? = null
+        ): MediaController? {
             if (controllers.isNullOrEmpty()) return null
-            return controllers.firstOrNull {
-                val state = it.playbackState?.state
-                state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
-            } ?: controllers.firstOrNull()
+            val filtered = if (!selfPackageName.isNullOrBlank()) {
+                controllers.filterNot { it.packageName == selfPackageName }
+            } else {
+                controllers
+            }
+            if (filtered.isEmpty()) return null
+            return filtered.firstOrNull {
+                it.playbackState?.state == PlaybackState.STATE_PLAYING
+            } ?: filtered.firstOrNull()
         }
 
         private fun extractMetadata(meta: MediaMetadata?): Pair<MediaMetadataDto, Bitmap?> {
@@ -401,7 +592,9 @@ class MediaMonitorListener : NotificationListenerService() {
         private fun extractPlaybackState(
             pb: PlaybackState?,
             volume: Int,
-            maxVolume: Int
+            maxVolume: Int,
+            shuffleMode: String,
+            repeatMode: String
         ): PlaybackStateDto {
             if (pb == null) {
                 return PlaybackStateDto(
@@ -409,18 +602,20 @@ class MediaMonitorListener : NotificationListenerService() {
                     positionMs = 0L,
                     volume = volume,
                     maxVolume = maxVolume,
-                    timestamp = System.currentTimeMillis()
+                    timestamp = System.currentTimeMillis(),
+                    shuffleMode = shuffleMode,
+                    repeatMode = repeatMode
                 )
             }
 
             val mappedState = when (pb.state) {
-                PlaybackState.STATE_PLAYING,
-                PlaybackState.STATE_BUFFERING,
-                PlaybackState.STATE_FAST_FORWARDING,
-                PlaybackState.STATE_REWINDING -> PlaybackStateDto.STATE_PLAYING
+                PlaybackState.STATE_PLAYING -> PlaybackStateDto.STATE_PLAYING
 
                 PlaybackState.STATE_PAUSED,
-                PlaybackState.STATE_CONNECTING -> PlaybackStateDto.STATE_PAUSED
+                PlaybackState.STATE_BUFFERING,
+                PlaybackState.STATE_CONNECTING,
+                PlaybackState.STATE_FAST_FORWARDING,
+                PlaybackState.STATE_REWINDING -> PlaybackStateDto.STATE_PAUSED
 
                 PlaybackState.STATE_STOPPED,
                 PlaybackState.STATE_ERROR -> PlaybackStateDto.STATE_STOPPED
@@ -446,7 +641,9 @@ class MediaMonitorListener : NotificationListenerService() {
                 positionMs = extrapolatedPos,
                 volume = volume,
                 maxVolume = maxVolume,
-                timestamp = System.currentTimeMillis()
+                timestamp = System.currentTimeMillis(),
+                shuffleMode = shuffleMode,
+                repeatMode = repeatMode
             )
         }
     }
@@ -454,10 +651,11 @@ class MediaMonitorListener : NotificationListenerService() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var mediaSessionManager: MediaSessionManager? = null
     private var activeController: MediaController? = null
+    private var activeCompatController: MediaControllerCompat? = null
     private var volumeReceiverRegistered = false
 
     private val sessionListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
-        updateActiveController(selectBestController(controllers))
+        updateActiveController(selectBestController(controllers, packageName))
     }
 
     private val controllerCallback = object : MediaController.Callback() {
@@ -485,6 +683,20 @@ class MediaMonitorListener : NotificationListenerService() {
 
         override fun onSessionDestroyed() {
             recheckActiveSessions()
+        }
+    }
+
+    private val compatCallback = object : MediaControllerCompat.Callback() {
+        override fun onSessionReady() {
+            publishCurrentPlaybackState()
+        }
+
+        override fun onShuffleModeChanged(shuffleMode: Int) {
+            publishCurrentPlaybackState()
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            publishCurrentPlaybackState()
         }
     }
 
@@ -530,7 +742,7 @@ class MediaMonitorListener : NotificationListenerService() {
             val component = ComponentName(this, MediaMonitorListener::class.java)
             msm.addOnActiveSessionsChangedListener(sessionListener, component, mainHandler)
             val currentSessions = msm.getActiveSessions(component)
-            updateActiveController(selectBestController(currentSessions))
+            updateActiveController(selectBestController(currentSessions, packageName))
         } catch (e: SecurityException) {
             Log.w(TAG, "NotificationListener lacks permission for MediaSessionManager", e)
         } catch (e: Exception) {
@@ -547,7 +759,12 @@ class MediaMonitorListener : NotificationListenerService() {
             activeController?.unregisterCallback(controllerCallback)
         } catch (_: Exception) {
         }
+        try {
+            activeCompatController?.unregisterCallback(compatCallback)
+        } catch (_: Exception) {
+        }
         activeController = null
+        activeCompatController = null
         mediaSessionManager = null
     }
 
@@ -557,12 +774,24 @@ class MediaMonitorListener : NotificationListenerService() {
         publishCurrentPlaybackState(activeController?.playbackState)
     }
 
+    private fun scheduleDelayedPlaybackRefresh() {
+        mainHandler.post { publishCurrentPlaybackState() }
+        mainHandler.postDelayed({ publishCurrentPlaybackState() }, 250L)
+    }
+
+    private fun scheduleDelayedFullRefresh() {
+        mainHandler.postDelayed({
+            publishCurrentMetadataAndQueue(activeController?.metadata)
+            publishCurrentPlaybackState(activeController?.playbackState)
+        }, 250L)
+    }
+
     private fun recheckActiveSessions() {
         try {
             val msm = mediaSessionManager ?: return
             val component = ComponentName(this, MediaMonitorListener::class.java)
             val sessions = msm.getActiveSessions(component)
-            updateActiveController(selectBestController(sessions))
+            updateActiveController(selectBestController(sessions, packageName))
         } catch (_: Exception) {
         }
     }
@@ -578,12 +807,29 @@ class MediaMonitorListener : NotificationListenerService() {
             activeController?.unregisterCallback(controllerCallback)
         } catch (_: Exception) {
         }
+        try {
+            activeCompatController?.unregisterCallback(compatCallback)
+        } catch (_: Exception) {
+        }
 
         activeController = controller
-        try {
-            activeController?.registerCallback(controllerCallback, mainHandler)
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed registering MediaController.Callback", e)
+        activeCompatController = null
+
+        if (controller != null) {
+            try {
+                controller.registerCallback(controllerCallback, mainHandler)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed registering MediaController.Callback", e)
+            }
+
+            try {
+                val compatToken = MediaSessionCompat.Token.fromToken(controller.sessionToken)
+                val compat = MediaControllerCompat(this, compatToken)
+                compat.registerCallback(compatCallback, mainHandler)
+                activeCompatController = compat
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed attaching MediaControllerCompat for shuffle/repeat", e)
+            }
         }
 
         publishCurrentMetadataAndQueue(controller?.metadata)
@@ -617,7 +863,8 @@ class MediaMonitorListener : NotificationListenerService() {
         val am = getSystemService(AUDIO_SERVICE) as? AudioManager
         val vol = am?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: 0
         val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15
-        val dto = extractPlaybackState(stateOverride, vol, maxVol)
+        val (shuffle, repeat) = resolveShuffleAndRepeat(activeCompatController, stateOverride)
+        val dto = extractPlaybackState(stateOverride, vol, maxVol, shuffle, repeat)
         _mediaSnapshot.update {
             it.copy(playbackState = dto)
         }
