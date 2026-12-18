@@ -1,8 +1,0 @@
-com.n4231.bluetoothlemusicremotecontroller.wear-pngs-0 C:\Users\kuros\AndroidStudioProjects\BluetoothLEMusicRemoteController\wear\build\generated\res\pngs\debug
-com.n4231.bluetoothlemusicremotecontroller.wear-updated_navigation_xml-1 C:\Users\kuros\AndroidStudioProjects\BluetoothLEMusicRemoteController\wear\build\generated\updated_navigation_xml\debug
-com.n4231.bluetoothlemusicremotecontroller.wear-packageDebugResources-2 C:\Users\kuros\AndroidStudioProjects\BluetoothLEMusicRemoteController\wear\build\intermediates\incremental\debug\packageDebugResources\merged.dir
-com.n4231.bluetoothlemusicremotecontroller.wear-packageDebugResources-3 C:\Users\kuros\AndroidStudioProjects\BluetoothLEMusicRemoteController\wear\build\intermediates\incremental\debug\packageDebugResources\stripped.dir
-com.n4231.bluetoothlemusicremotecontroller.wear-debug-4 C:\Users\kuros\AndroidStudioProjects\BluetoothLEMusicRemoteController\wear\build\intermediates\merged_res\debug\mergeDebugResources
-com.n4231.bluetoothlemusicremotecontroller.wear-debug-5 C:\Users\kuros\AndroidStudioProjects\BluetoothLEMusicRemoteController\wear\src\debug\res
-com.n4231.bluetoothlemusicremotecontroller.wear-main-6 C:\Users\kuros\AndroidStudioProjects\BluetoothLEMusicRemoteController\wear\src\main\res
-gradleHome-0 C:\Users\kuros\.gradle
