@@ -43,19 +43,28 @@ class AppContainer(context: Context) {
         appScope.launch {
             settingsRepository.settingsFlow.collect { snapshot ->
                 _currentRoleState.value = snapshot.role
-                PocketTuneWidgetProvider.updateAllWidgets(appContext)
+                try {
+                    PocketTuneWidgetProvider.updateAllWidgets(appContext)
+                } catch (_: Exception) {
+                }
                 phoneWearSyncManager.syncState(snapshot.role, bleClientManager.state.value)
             }
         }
         appScope.launch {
             bleClientManager.state.collect { clientState ->
-                PocketTuneWidgetProvider.updateAllWidgets(appContext)
+                try {
+                    PocketTuneWidgetProvider.updateAllWidgets(appContext)
+                } catch (_: Exception) {
+                }
                 phoneWearSyncManager.syncState(_currentRoleState.value, clientState)
             }
         }
         appScope.launch {
             bleServerManager.state.collect {
-                PocketTuneWidgetProvider.updateAllWidgets(appContext)
+                try {
+                    PocketTuneWidgetProvider.updateAllWidgets(appContext)
+                } catch (_: Exception) {
+                }
             }
         }
     }

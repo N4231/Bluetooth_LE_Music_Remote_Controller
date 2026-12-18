@@ -14,8 +14,8 @@ android {
         applicationId = "com.n4231.bluetoothlemusicremotecontroller"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20003
-        versionName = "1.0.2"
+        versionCode = 20004
+        versionName = "1.0.3"
     }
 
     buildTypes {
