@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Headphones
@@ -307,6 +308,8 @@ fun TransportAndVolumeControls(
     isMuted: Boolean,
     shuffleMode: String,
     repeatMode: String,
+    receiverDeviceBattery: Int,
+    isReceiverCharging: Boolean,
     volume: Int,
     maxVolume: Int,
     enabled: Boolean,
@@ -436,99 +439,184 @@ fun TransportAndVolumeControls(
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Row 2: [Shuffle] [Repeat]   +   Numeric Volume Stepper ([-] 8 [+])
+        // Row 2: [Shuffle][Repeat]  |  Centered Receiver Battery (under Play/Pause)  |  [-] Vol [+]
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Shuffle & Repeat Mode Toggle Buttons with State Display
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ModeTogglePill(
-                    icon = Icons.Default.Shuffle,
-                    label = if (isShuffleOn) "ON" else "OFF",
-                    contentDescription = "シャッフル切替 (${if (isShuffleOn) "オン" else "オフ"})",
-                    isActive = isShuffleOn,
-                    enabled = enabled,
-                    onClick = onToggleShuffleClick
-                )
-
-                ModeTogglePill(
-                    icon = repeatIcon,
-                    label = repeatLabel,
-                    contentDescription = "リピート切替 ($repeatLabel)",
-                    isActive = isRepeatActive,
-                    enabled = enabled,
-                    onClick = onCycleRepeatClick
-                )
-            }
-
-            // Right: Compact Numeric Volume Stepper ([-] volume [+]) without slider
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            // Left (weight 1f): Shuffle & Repeat Toggle Buttons
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedIconButton(
-                        onClick = onVolumeDownClick,
+                    ModeTogglePill(
+                        icon = Icons.Default.Shuffle,
+                        label = if (isShuffleOn) "ON" else "OFF",
+                        contentDescription = "シャッフル切替 (${if (isShuffleOn) "オン" else "オフ"})",
+                        isActive = isShuffleOn,
                         enabled = enabled,
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Remove,
-                            contentDescription = "音量を下げる",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                        onClick = onToggleShuffleClick
+                    )
 
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .widthIn(min = 52.dp)
-                            .padding(horizontal = 6.dp)
-                    ) {
-                        Text(
-                            text = "${volume.coerceIn(0, safeMax)}",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = when {
-                                !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                                isMuted -> MaterialTheme.colorScheme.error
-                                else -> MaterialTheme.colorScheme.onSurface
-                            }
-                        )
-                        Text(
-                            text = if (isMuted && enabled) "ミュート" else "/ $safeMax",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isMuted && enabled) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-
-                    OutlinedIconButton(
-                        onClick = onVolumeUpClick,
+                    ModeTogglePill(
+                        icon = repeatIcon,
+                        label = repeatLabel,
+                        contentDescription = "リピート切替 ($repeatLabel)",
+                        isActive = isRepeatActive,
                         enabled = enabled,
-                        modifier = Modifier.size(38.dp)
+                        onClick = onCycleRepeatClick
+                    )
+                }
+            }
+
+            // Exact Horizontal Center (directly beneath the 64dp Play/Pause button): Receiver Battery
+            ReceiverBatteryCenterBadge(
+                batteryPercent = receiverDeviceBattery,
+                isCharging = isReceiverCharging,
+                enabled = enabled,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+
+            // Right (weight 1f): Compact Numeric Volume Stepper ([-] volume [+])
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = "音量を上げる",
-                            modifier = Modifier.size(18.dp)
-                        )
+                        OutlinedIconButton(
+                            onClick = onVolumeDownClick,
+                            enabled = enabled,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Remove,
+                                contentDescription = "音量を下げる",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .widthIn(min = 38.dp)
+                                .padding(horizontal = 3.dp)
+                        ) {
+                            Text(
+                                text = "${volume.coerceIn(0, safeMax)}",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = when {
+                                    !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                    isMuted -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            Text(
+                                text = if (isMuted && enabled) "消音" else "/$safeMax",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isMuted && enabled) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+
+                        OutlinedIconButton(
+                            onClick = onVolumeUpClick,
+                            enabled = enabled,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = "音量を上げる",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ReceiverBatteryCenterBadge(
+    batteryPercent: Int,
+    isCharging: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val hasValid = enabled && batteryPercent in 0..100
+    val isLow = hasValid && batteryPercent <= 20 && !isCharging
+
+    val containerColor = when {
+        !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        isLow -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+        else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+    }
+    val contentColor = when {
+        !enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        isLow -> MaterialTheme.colorScheme.onErrorContainer
+        else -> MaterialTheme.colorScheme.onSecondaryContainer
+    }
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isLow) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        ),
+        modifier = modifier
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Icon(
+                    imageVector = if (isCharging && hasValid) {
+                        Icons.Default.BatteryChargingFull
+                    } else {
+                        Icons.Default.BatteryStd
+                    },
+                    contentDescription = "受信端末のバッテリー残量",
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    text = if (hasValid) "$batteryPercent%" else "--%",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    maxLines = 1
+                )
+            }
+            Text(
+                text = if (isCharging && hasValid) "充電中" else "本体",
+                style = MaterialTheme.typography.labelSmall,
+                color = contentColor.copy(alpha = 0.8f),
+                maxLines = 1
+            )
         }
     }
 }
@@ -561,24 +649,25 @@ private fun ModeTogglePill(
     Surface(
         onClick = onClick,
         enabled = enabled,
-        shape = RoundedCornerShape(22.dp),
+        shape = RoundedCornerShape(18.dp),
         color = containerColor,
         contentColor = contentColor,
         border = borderStroke
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        Column(
+            modifier = Modifier
+                .widthIn(min = 50.dp)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium.copy(
+                style = MaterialTheme.typography.labelSmall.copy(
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium
                 ),
                 maxLines = 1

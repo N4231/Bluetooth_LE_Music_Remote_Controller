@@ -334,7 +334,8 @@ private fun PocketTuneRoot(viewModel: MainViewModel) {
                         onSeekChange = viewModel::onSeekDragChange,
                         onSeekFinished = viewModel::onSeekDragFinished,
                         onVolumeDownClick = viewModel::onVolumeStepDown,
-                        onVolumeUpClick = viewModel::onVolumeStepUp
+                        onVolumeUpClick = viewModel::onVolumeStepUp,
+                        onDismissReconnectTip = viewModel::dismissReconnectTip
                     )
                 }
 

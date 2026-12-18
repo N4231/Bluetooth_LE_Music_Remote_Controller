@@ -1,7 +1,11 @@
 package com.n4231.bluetoothlemusicremotecontroller.ui.controller
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -74,10 +78,14 @@ fun ControllerScreen(
     onSeekFinished: () -> Unit,
     onVolumeDownClick: () -> Unit,
     onVolumeUpClick: () -> Unit,
+    onDismissReconnectTip: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val ble = uiState.controllerState
     val isConnected = ble.connectionStatus == ConnectionStatus.CONNECTED
+    val showFirstConnectTip = isConnected &&
+        uiState.settings.onboardingCompleted &&
+        !uiState.settings.reconnectTipDismissed
 
     Column(
         modifier = modifier
@@ -175,27 +183,120 @@ fun ControllerScreen(
             }
         }
 
-        // Tier 1 (Top): Artwork, Marquee Metadata & Interpolated Seek Slider
+        // Tier 1 (Top): Artwork + Metadata (with non-blocking first-connect tip overlay) + Seek Slider
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            ArtworkDisplayCard(
-                artworkBitmap = ble.artworkBitmap,
-                isLoading = ble.isArtworkLoading,
-                progress = ble.artworkProgress,
-                modifier = Modifier
-                    .widthIn(max = 240.dp)
-                    .fillMaxWidth(0.72f)
-            )
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    ArtworkDisplayCard(
+                        artworkBitmap = ble.artworkBitmap,
+                        isLoading = ble.isArtworkLoading,
+                        progress = ble.artworkProgress,
+                        modifier = Modifier
+                            .widthIn(max = 240.dp)
+                            .fillMaxWidth(0.72f)
+                    )
 
-            Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(16.dp))
 
-            TrackMetadataHeader(
-                title = ble.metadata.title,
-                artist = ble.metadata.artist,
-                album = ble.metadata.album
-            )
+                    TrackMetadataHeader(
+                        title = ble.metadata.title,
+                        artist = ble.metadata.artist,
+                        album = ble.metadata.album
+                    )
+                }
+
+                // Non-blocking overlay covering ONLY Artwork through above SeekBar (other controls stay interactive!)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showFirstConnectTip,
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.matchParentSize()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                        tonalElevation = 8.dp,
+                        shadowElevation = 8.dp,
+                        border = BorderStroke(
+                            width = 1.5.dp,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 4.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.LinkOff,
+                                                contentDescription = "接続解除アイコン",
+                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = "接続解除ボタン",
+                                                style = MaterialTheme.typography.labelMedium.copy(
+                                                    fontWeight = FontWeight.Bold
+                                                ),
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = "ヒント",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+
+                                Text(
+                                    text = "動作が不安定な時や、取得した情報がおかしい時は、右上の接続解除ボタンから一度接続を解除してから、再接続してみてください。",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Button(onClick = onDismissReconnectTip) {
+                                    Text("OK")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -210,12 +311,14 @@ fun ControllerScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Tier 2 (Middle): Transport + Shuffle/Repeat + Numeric Volume Stepper
+        // Tier 2 (Middle): Transport + [Shuffle/Repeat | Receiver Battery | Numeric Volume]
         TransportAndVolumeControls(
             isPlaying = ble.playbackState.isPlaying,
             isMuted = uiState.isMuted,
             shuffleMode = uiState.displayShuffleMode,
             repeatMode = uiState.displayRepeatMode,
+            receiverDeviceBattery = ble.audioOutput.deviceBattery,
+            isReceiverCharging = ble.audioOutput.isDeviceCharging,
             volume = uiState.displayVolume,
             maxVolume = ble.playbackState.maxVolume,
             enabled = isConnected,

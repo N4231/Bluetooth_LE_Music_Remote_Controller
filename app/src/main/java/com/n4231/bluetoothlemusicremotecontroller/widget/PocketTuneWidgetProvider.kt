@@ -105,7 +105,7 @@ class PocketTuneWidgetProvider : AppWidgetProvider() {
                     if (client.connectionStatus == ConnectionStatus.CONNECTED) {
                         "再生中のメディアなし"
                     } else {
-                        "PocketTune リモコン"
+                        "Pocket Music Remote"
                     }
                 }
                 val subText = client.metadata.artist.ifBlank {

@@ -481,6 +481,12 @@ class MainViewModel(
         }
     }
 
+    fun dismissReconnectTip() {
+        viewModelScope.launch {
+            container.settingsRepository.setReconnectTipDismissed(true)
+        }
+    }
+
     // --- UI Sheets, Registered Device Switcher & Queue Actions ---
 
     fun setGuideSheetVisible(visible: Boolean) {

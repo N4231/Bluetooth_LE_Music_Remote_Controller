@@ -18,6 +18,7 @@ import com.n4231.bluetoothlemusicremotecontroller.PocketTuneApp
 import com.n4231.bluetoothlemusicremotecontroller.R
 import com.n4231.bluetoothlemusicremotecontroller.ble.BlePermissionHelper
 import com.n4231.bluetoothlemusicremotecontroller.ble.PeripheralSupportStatus
+import com.n4231.bluetoothlemusicremotecontroller.data.model.AudioOutputInfo
 import com.n4231.bluetoothlemusicremotecontroller.data.model.MediaMetadataDto
 import com.n4231.bluetoothlemusicremotecontroller.data.model.PlaybackQueueDto
 import com.n4231.bluetoothlemusicremotecontroller.data.model.PlaybackStateDto
@@ -25,10 +26,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -162,8 +165,20 @@ class ReceiverService : Service() {
         }
 
         serviceScope.launch {
+            var prevOutput: AudioOutputInfo? = null
             audioMonitor.audioOutput.collect { outputInfo ->
-                server.updateAudioOutput(outputInfo)
+                if (outputInfo != prevOutput) {
+                    prevOutput = outputInfo
+                    server.updateAudioOutput(outputInfo)
+                }
+            }
+        }
+
+        // Poll receiver phone battery level every 30 seconds
+        serviceScope.launch {
+            while (isActive) {
+                delay(30_000L)
+                audioMonitor.refreshCurrentOutput()
             }
         }
 

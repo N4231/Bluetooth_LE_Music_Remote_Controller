@@ -13,6 +13,7 @@ import android.content.IntentFilter
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -188,6 +189,36 @@ class AudioOutputMonitor(
 
     @SuppressLint("MissingPermission")
     private fun queryCurrentOutput(): AudioOutputInfo {
+        val (deviceBattery, isCharging) = queryDeviceBattery()
+        val base = queryAudioRoutingOnly()
+        return base.copy(
+            deviceBattery = deviceBattery,
+            isDeviceCharging = isCharging
+        )
+    }
+
+    private fun queryDeviceBattery(): Pair<Int, Boolean> {
+        return try {
+            val intent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if (intent == null) return -1 to false
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            val pct = if (level >= 0 && scale > 0) {
+                ((level * 100f) / scale.toFloat()).toInt().coerceIn(0, 100)
+            } else {
+                -1
+            }
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            pct to charging
+        } catch (_: Exception) {
+            -1 to false
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun queryAudioRoutingOnly(): AudioOutputInfo {
         val hasBtConnectPerm = BlePermissionHelper.hasConnectPermission(context)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {

@@ -7,7 +7,9 @@ data class AudioOutputInfo(
     val type: String = TYPE_UNKNOWN,
     val name: String = "未検出",
     val battery: Int = -1,
-    val addressSuffix: String = ""
+    val addressSuffix: String = "",
+    val deviceBattery: Int = -1,
+    val isDeviceCharging: Boolean = false
 ) {
     companion object {
         const val TYPE_BLUETOOTH = "bluetooth"

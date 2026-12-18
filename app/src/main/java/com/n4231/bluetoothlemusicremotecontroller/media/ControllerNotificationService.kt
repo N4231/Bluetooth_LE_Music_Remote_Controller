@@ -173,7 +173,7 @@ class ControllerNotificationService : Service() {
         val metadataBuilder = MediaMetadataCompat.Builder()
             .putString(
                 MediaMetadataCompat.METADATA_KEY_TITLE,
-                meta.title.ifBlank { "PocketTune リモコン" }
+                meta.title.ifBlank { "Pocket Music Remote" }
             )
             .putString(
                 MediaMetadataCompat.METADATA_KEY_ARTIST,

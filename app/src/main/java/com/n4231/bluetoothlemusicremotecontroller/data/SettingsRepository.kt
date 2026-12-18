@@ -47,7 +47,8 @@ data class SettingsSnapshot(
     val autoConnect: Boolean = true,
     val receiverServiceEnabled: Boolean = true,
     val autoStartOnBoot: Boolean = true,
-    val onboardingCompleted: Boolean = false
+    val onboardingCompleted: Boolean = false,
+    val reconnectTipDismissed: Boolean = false
 )
 
 class SettingsRepository(private val context: Context) {
@@ -61,6 +62,7 @@ class SettingsRepository(private val context: Context) {
         val RECEIVER_SERVICE_ENABLED = booleanPreferencesKey("receiver_service_enabled")
         val AUTO_START_ON_BOOT = booleanPreferencesKey("auto_start_on_boot")
         val ONBOARDING_COMPLETED = booleanPreferencesKey("onboarding_completed")
+        val RECONNECT_TIP_DISMISSED = booleanPreferencesKey("reconnect_tip_dismissed")
     }
 
     private val registeredListSerializer = ListSerializer(RegisteredDevice.serializer())
@@ -97,7 +99,8 @@ class SettingsRepository(private val context: Context) {
                 autoConnect = prefs[Keys.AUTO_CONNECT] ?: true,
                 receiverServiceEnabled = prefs[Keys.RECEIVER_SERVICE_ENABLED] ?: true,
                 autoStartOnBoot = prefs[Keys.AUTO_START_ON_BOOT] ?: true,
-                onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false
+                onboardingCompleted = prefs[Keys.ONBOARDING_COMPLETED] ?: false,
+                reconnectTipDismissed = prefs[Keys.RECONNECT_TIP_DISMISSED] ?: false
             )
         }
 
@@ -175,6 +178,12 @@ class SettingsRepository(private val context: Context) {
     suspend fun setOnboardingCompleted(completed: Boolean) {
         context.pocketTuneDataStore.edit { prefs ->
             prefs[Keys.ONBOARDING_COMPLETED] = completed
+        }
+    }
+
+    suspend fun setReconnectTipDismissed(dismissed: Boolean) {
+        context.pocketTuneDataStore.edit { prefs ->
+            prefs[Keys.RECONNECT_TIP_DISMISSED] = dismissed
         }
     }
 

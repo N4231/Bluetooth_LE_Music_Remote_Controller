@@ -107,7 +107,7 @@ private fun PermissionIntroPopup(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "PocketTune Remote がオフライン Bluetooth 通信とバックグラウンド動作を行うため、以下の権限を使用します。「まとめて許可する」を押すと順番に許可画面が開きます。",
+                    text = "Pocket Music Remote がオフライン Bluetooth 通信とバックグラウンド動作を行うため、以下の権限を使用します。「まとめて許可する」を押すと順番に許可画面が開きます。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
